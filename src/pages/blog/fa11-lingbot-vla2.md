@@ -433,6 +433,22 @@ if (not self.use_future_depth and getattr(self, "use_future_video", False)
 
 ## 4. 动作生成：Flow Matching，10 步，chunk 50
 
+### 为什么不直接回归动作
+
+前面三节讲的是「条件怎么进来」，这一节讲「动作怎么出来」。这里有个容易跳过的前提：**为什么不干脆让 `action_out_proj` 直接回归那 50×55 个动作值？** 那样一次前向就出结果，连 10 步循环都省了。
+
+直接回归会撞上两个问题。
+
+**第一是多解塌缩。**把杯子放到桌子左边，先抬再移、先移再抬、先转夹爪再抓，都是合理解。用 L2 损失回归，模型学到的最优解是这些轨迹的**条件均值**——而两条可行轨迹的均值通常不是可行轨迹。极端例子：两个都能抓到的位姿，均值落在中间的空气里。这不是训练不充分，是目标函数本身的性质：回归拟合 `E[A|C]`，而生成要的是从 `p(A|C)` 里采样。
+
+**第二是 chunk 内部的平滑性。**逐步回归（预测一步、执行、再预测）在每一步都重新决策，误差沿时间轴累积，实测表现为抖动；一次性生成整段 50 步，时间维上的结构由模型自己保证。
+
+Flow Matching 解决的就是这两点：它不回归动作，而是回归**从噪声指向动作的方向**，也就是速度场。关键在于——给定 `(x_t, t, C)`，这个速度是确定的，所以用 MSE 训练也不会塌缩；而多解性被保留在「初始噪声不同 → 收敛到不同可行轨迹」这件事里。
+
+> 这套论证对整代 VLA 都成立（π0、RDT、GR00T 都用生成式动作头），不是 LingBot-VLA 2.0 的独有设计。它在这里的意义是解释代价：生成要 10 次前向，回归只要 1 次——这也正是第 1 节 ③ 那个 KV 复用为什么必须存在，否则 130ms 站不住。
+
+### 训练与推理
+
 `sample_actions()` 的循环很朴素，就是显式欧拉：
 
 ```python
@@ -466,7 +482,18 @@ x_t = time_expanded * noise + (1 - time_expanded) * actions
 u_t = noise - actions      # 目标速度场
 ```
 
-注意时间方向：`t=1` 对应纯噪声，`t=0` 对应干净动作，所以推理时 `dt` 取负、`t` 从 1.0 往 0 走。这个约定和 π0 一致。
+注意时间方向：`t=1` 对应纯噪声、`t=0` 对应干净动作，所以 `t=1` 时代入上式得 `x_1 = noise`，`t=0` 得 `x_0 = actions`——和推理侧的循环方向自洽。这个约定和 π0 一致。
+
+损失是预测速度场与目标速度场的逐元素 MSE（`loss_type` 默认 `"fm"`，走 `F.mse_loss`；另有 `"L1_fm"` 分支可切 L1）：
+
+```python
+if loss_type == "fm":
+    losses = F.mse_loss(u_t, v_t, reduction="none")
+elif loss_type == "L1_fm":
+    losses = F.l1_loss(u_t, v_t, reduction="none")
+```
+
+要强调的是：这里的「速度」是**生成空间里的更新方向**，不是机器人底盘或关节的物理速度。`v_t` 和 `x_t` 形状相同（`50 × 55`），这个方向场只是告诉噪声「往哪挪能更像真动作」。
 
 Action chunk 长度是 **50**，写在配置类里：
 
@@ -477,7 +504,17 @@ self.chunk_size = chunk_size
 self.n_action_steps = chunk_size
 ```
 
-`real_robot.yaml` 没有覆盖这个字段，所以就是 50。采样时噪声形状用 `(bsize, n_action_steps, max_action_dim)`，即 `(B, 50, 55)`。
+`real_robot.yaml` 没有覆盖这个字段，所以就是 50。采样时噪声形状用 `(bsize, n_action_steps, max_action_dim)`，即 `(B, 50, 55)`——**一次采样就是 2750 个标量**：
+
+```
+50（时间步） × 55（动作维度） = 2750
+```
+
+这个数字可以从两个方向理解，容易混。**从张量看**，它是 `x_t` 的 shape，10 步去噪每一步都在完整更新这 2750 个数；**从执行看**，它是一段 2750 维总宽度的动作序列，机器人把它按时间步拆成 50 帧动作逐帧执行。
+
+<div class="warnbox">
+<strong>最常见的误读：10 次迭代 ≠ 10 个动作。</strong>去噪循环 <code>num_steps = 10</code> 是<strong>求解速度场的积分子步数</strong>，每一个子步都作用于<strong>完整的 2750 维</strong>张量；它和「机器人执行几个动作」完全无关——动作数由 <code>chunk_size = 50</code>（及部署时的 <code>use_length = 25</code>）决定。反过来也一样：把 <code>num_steps</code> 从 10 改成 20，动作数一个都不会变，只是去噪更细、延迟翻倍。<strong>两个 10 和 50 是不同的轴：步数在「采样精度」轴上，chunk 在「时间长度」轴上。</strong>
+</div>
 
 ## 5. 参数量核算：6.38B 装了什么
 
@@ -561,7 +598,54 @@ max_action_dim: 55
 max_state_dim: 55
 ```
 
+这两个 `55` 看着重复，其实管的是两件不同的事，代码里分工很清楚（`modeling_lingbot_vla_v2.py`）：
+
+```python
+# 第 473-474 行：max_action_dim 决定投影层的宽度
+self.action_in_proj  = nn.Linear(self.config.max_action_dim, self.config.proj_width)
+self.action_out_proj = nn.Linear(self.config.proj_width, self.config.max_action_dim)
+```
+
+**`max_action_dim` 管网络宽度**——它是 `action_in_proj` / `action_out_proj` 的输入输出尺寸，也就是噪声张量的最后一维。改它就得改权重形状，没法只在损失侧动手。
+
+**`action_dim` 管损失宽度**——它决定算 loss 时把 55 维切到第几维为止：
+
+```python
+# 第 1300 行：默认路径直接对最后一维截断
+losses = losses[:, :, : self.config.action_dim]
+```
+
+所以 `action_dim < max_action_dim` 是完全合法的配置：网络照样按 55 维吐动作，只是超出部分不参与损失计算。在本仓库的 `real_robot.yaml` 里两者都是 55，**没有截断，全宽参与训练**。
+
 这样不同本体共享同一套输入输出投影（`state_proj: 55 → 768`、`action_out_proj: 768 → 55`），权重完全复用。代价是简单本体（比如 7 轴单臂）会浪费大量维度——但和「每个本体一套投影」相比，这个浪费换来的跨本体知识共享更值。
+
+那「用不满的维度填零」是靠 mask 做的吗？代码里确有这条路径，但它是**可选分支**，不是默认行为：
+
+```python
+# 第 1290-1301 行
+if joint_mask is not None:
+    if "repeat" in self.config.loss_type:
+        joint_mask = joint_mask.repeat(2, 1, 1)
+    assert len(joint_mask.shape) == 3
+    masked_losses = losses * joint_mask
+    valid_counts = joint_mask.sum(dim=(1, 2)).clamp(min=1)
+    loss_vla = masked_losses.sum() / joint_mask.sum().clamp(min=1)
+else:
+    losses = losses[:, :, : self.config.action_dim]
+    loss_vla = losses.mean()
+```
+
+注意 `compute_loss` 的签名里 `joint_mask=None`（第 1244 行）——**默认不传**。`real_robot.yaml` 里也找不到任何 `action_mask` / `pad_mask` / `valid_dim` 字段。这说明：
+
+| 谁 | 怎么做 |
+|---|---|
+| 配置层 | 只锁宽度（55 / 55 / 55），不做逐维有效性声明 |
+| 模型层 | 只在被传入 `joint_mask` 时按 mask 归一化，否则全宽平均 |
+| 数据层 | 应该是零填充（pad 到 55）+ 由训练管线提供 mask，具体实现不在本仓库 |
+
+<div class="warnbox">
+<strong>这里要诚实：</strong>「用不满填零」是<strong>数据结构层面的必然</strong>（张量必须是 55 宽），但「填零的维度被排除在损失之外」这件事，<strong>取决于训练管线有没有传 <code>joint_mask</code></strong>。本仓库公开的配置和默认路径都不传，所以零填充位实际上会参与 MSE——只要该维度在所有样本里恒为 0，梯度贡献也是 0，等价于不参与训练。这是一种「靠数据一致性自动屏蔽」的隐式做法，不如显式 mask 干净，但结果一样。
+</div>
 
 <div class="keybox">
 <strong>和 π0 的对比：</strong>π0 用 14 维（双臂各 7 轴），π0.5 也在这个量级。LingBot-VLA 2.0 直接拉到 55 维，把灵巧手、腰部、头部、底盘全塞进来——这是「一脑多机」叙事在数据结构上的具体体现。<strong>维度留得够宽，才装得下不同形态的本体。</strong>

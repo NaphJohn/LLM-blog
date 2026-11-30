@@ -433,6 +433,22 @@ The rationale: future depth and future video describe **two aspects of the same 
 
 ## 4. Action generation: flow matching, 10 steps, chunk 50
 
+### Why not regress the action directly
+
+The previous three sections covered "how the condition gets in." This one covers "how the action comes out." There is a premise that is easy to skip: **why not just have `action_out_proj` regress those 50×55 action values directly?** That would produce a result in one forward pass and eliminate the 10-step loop entirely.
+
+Direct regression runs into two problems.
+
+**First, multi-modal collapse.** To place a cup on the left side of the table, lift-then-move, move-then-lift, and rotate-the-gripper-first are all valid solutions. Trained with an L2 loss, the optimum the model learns is the **conditional mean** of those trajectories — and the mean of two feasible trajectories is usually not feasible. Extreme case: two grasp poses that both work, and the mean lands in the air between them. This is not under-training; it is a property of the objective. Regression fits `E[A|C]`, while generation needs to sample from `p(A|C)`.
+
+**Second, smoothness within a chunk.** Step-by-step regression (predict one step, execute, predict again) re-decides at every step, errors accumulate along the time axis, and the measured result is jitter. Generating all 50 steps at once lets the model enforce temporal structure itself.
+
+Flow matching solves both: it does not regress the action, it regresses **the direction from noise toward the action** — the velocity field. The key point is that given `(x_t, t, C)` this velocity is deterministic, so MSE training does not collapse; multi-modality is preserved in "different initial noise → different feasible trajectories."
+
+> This argument holds for an entire generation of VLA models (π0, RDT, GR00T all use generative action heads); it is not unique to LingBot-VLA 2.0. Its relevance here is that it explains the cost: generation needs 10 forward passes, regression needs 1 — which is exactly why the KV reuse in section 1 ③ has to exist, otherwise 130 ms does not hold.
+
+### Training and inference
+
 The loop in `sample_actions()` is plain explicit Euler:
 
 ```python
@@ -466,7 +482,18 @@ x_t = time_expanded * noise + (1 - time_expanded) * actions
 u_t = noise - actions      # target velocity field
 ```
 
-Note the time direction: `t=1` is pure noise, `t=0` is clean action, hence `dt` is negative and `t` descends from 1.0 to 0 at inference. Same convention as π0.
+Note the time direction: `t=1` is pure noise, `t=0` is clean action, so at `t=1` the equation gives `x_1 = noise` and at `t=0` it gives `x_0 = actions` — self-consistent with the inference loop's direction. Same convention as π0.
+
+The loss is element-wise MSE between predicted and target velocity fields (`loss_type` defaults to `"fm"`, which goes through `F.mse_loss`; there is also an `"L1_fm"` branch for L1):
+
+```python
+if loss_type == "fm":
+    losses = F.mse_loss(u_t, v_t, reduction="none")
+elif loss_type == "L1_fm":
+    losses = F.l1_loss(u_t, v_t, reduction="none")
+```
+
+One clarification: "velocity" here is **an update direction in generation space**, not a physical base or joint velocity. `v_t` has the same shape as `x_t` (`50 × 55`); the field only tells noise "which way to move to look more like a real action."
 
 The action chunk length is **50**, set in the config class:
 
@@ -477,7 +504,17 @@ self.chunk_size = chunk_size
 self.n_action_steps = chunk_size
 ```
 
-`real_robot.yaml` does not override it, so it is 50. Noise is allocated as `(bsize, n_action_steps, max_action_dim)`, i.e. `(B, 50, 55)`.
+`real_robot.yaml` does not override it, so it is 50. Noise is allocated as `(bsize, n_action_steps, max_action_dim)`, i.e. `(B, 50, 55)` — **one sample is 2750 scalars**:
+
+```
+50 (time steps) × 55 (action dims) = 2750
+```
+
+That number can be read from two directions, which is easy to mix up. **As a tensor**, it is the shape of `x_t`: every one of the 10 denoising steps updates all 2750 values. **As execution**, it is an action sequence 2750 dimensions wide in total, which the robot splits along the time axis into 50 frames and executes frame by frame.
+
+<div class="warnbox">
+<strong>The most common misreading: 10 iterations ≠ 10 actions.</strong> The <code>num_steps = 10</code> loop is the number of <strong>integration substeps used to solve the velocity field</strong>; every substep operates on the <strong>full 2750-dim</strong> tensor. It has nothing to do with how many actions the robot executes — that is decided by <code>chunk_size = 50</code> (and by <code>use_length = 25</code> at deployment). The reverse also holds: change <code>num_steps</code> from 10 to 20 and the action count does not change at all, only the denoising gets finer and the latency doubles. <strong>10 and 50 sit on different axes: steps on "sampling precision," chunk on "time length."</strong>
+</div>
 
 ## 5. Parameter accounting: what fills 6.38B
 
@@ -561,7 +598,54 @@ max_action_dim: 55
 max_state_dim: 55
 ```
 
+Those repeated `55`s look redundant, but they govern two different things, and the code splits the roles cleanly (`modeling_lingbot_vla_v2.py`):
+
+```python
+# lines 473-474: max_action_dim sets the projection width
+self.action_in_proj  = nn.Linear(self.config.max_action_dim, self.config.proj_width)
+self.action_out_proj = nn.Linear(self.config.proj_width, self.config.max_action_dim)
+```
+
+**`max_action_dim` governs network width** — it is the in/out size of `action_in_proj` / `action_out_proj`, i.e. the last dimension of the noise tensor. Changing it changes weight shapes, so it cannot be adjusted on the loss side alone.
+
+**`action_dim` governs loss width** — it decides where the 55 dimensions get truncated when computing the loss:
+
+```python
+# line 1300: the default path slices the last dimension
+losses = losses[:, :, : self.config.action_dim]
+```
+
+So `action_dim < max_action_dim` is a perfectly legal configuration: the network still emits 55 dimensions, only the excess never enters the loss. In this repository's `real_robot.yaml` both are 55, **no truncation, full width trained**.
+
 Every embodiment then shares one pair of I/O projections (`state_proj: 55 → 768`, `action_out_proj: 768 → 55`), fully reusing weights. The cost is waste on simple bodies — a 7-axis arm leaves most dimensions empty — but compared with maintaining per-embodiment projections, the waste buys cross-embodiment knowledge sharing, which is worth more.
+
+Then is the "zero-pad the unused dimensions" done with a mask? The code does contain that path, but it is an **optional branch**, not the default behavior:
+
+```python
+# lines 1290-1301
+if joint_mask is not None:
+    if "repeat" in self.config.loss_type:
+        joint_mask = joint_mask.repeat(2, 1, 1)
+    assert len(joint_mask.shape) == 3
+    masked_losses = losses * joint_mask
+    valid_counts = joint_mask.sum(dim=(1, 2)).clamp(min=1)
+    loss_vla = masked_losses.sum() / joint_mask.sum().clamp(min=1)
+else:
+    losses = losses[:, :, : self.config.action_dim]
+    loss_vla = losses.mean()
+```
+
+Note that `compute_loss` has `joint_mask=None` in its signature (line 1244) — **not passed by default**. And `real_robot.yaml` contains no `action_mask` / `pad_mask` / `valid_dim` field at all. That tells us:
+
+| Layer | What it does |
+|---|---|
+| Config | Pins only the width (55 / 55 / 55), no per-dimension validity declaration |
+| Model | Normalizes by mask only when `joint_mask` is passed; otherwise averages the full width |
+| Data | Presumably zero-padding (pad to 55) plus a mask supplied by the training pipeline — not in this repo |
+
+<div class="warnbox">
+<strong>Being honest here:</strong> "zero-pad the unused dimensions" is <strong>forced by the data structure</strong> (the tensor must be 55 wide), but whether the padded dimensions are <strong>excluded from the loss</strong> depends on whether the training pipeline passes <code>joint_mask</code>. Neither the public config nor the default path passes it, so padded positions do enter the MSE — and since those dimensions are identically 0 across all samples, their gradient contribution is also 0, equivalent to not training them. This is an implicit "masking by data consistency" rather than an explicit mask: less clean, same result.
+</div>
 
 <div class="keybox">
 <strong>Contrast with π0:</strong> π0 uses 14 dimensions (7 axes per arm), and π0.5 stays in that range. LingBot-VLA 2.0 jumps straight to 55, packing in dexterous hands, waist, head, and base. This is the "one brain, many bodies" narrative expressed concretely in the data structure: <strong>the interface must be wide enough to hold differently shaped bodies.</strong>
