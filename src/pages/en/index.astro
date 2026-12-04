@@ -102,6 +102,7 @@ const agn = [
 ];
 const rln = [
   { href: base + 'en/blog/rl1-distributed-rl-training', title: '(1) Distributed RL Training: Running PPO / GRPO From One GPU to a Cluster', date: '2026-09-11' },
+  { href: base + 'en/blog/rl2-cispo', title: '(2) CISPO — Clipping Importance-Sampling Weights Instead of Tokens', date: '2026-12-04' },
 ];
 const hotMods = import.meta.glob('./blog/aihot-*.md', { eager: true }) as Record<string, any>;
 const hot = Object.entries(hotMods)
@@ -367,7 +368,7 @@ const totalBi = totalAll - hot.length;
       <p class="cat-note">The two sides outside inference: the side that trains the model (the RL infrastructure) and the side that puts it to work (the workload shape Agents impose).</p>
 
       <h2 id="s-rl">RL Training Notes</h2>
-      <p class="series-tag">Series · 1 episode (opening, ongoing). Filling a gap the site previously had: the training-side infrastructure shared by LLMs and robots. The opening post covers distributed RL training — why RLHF cannot run as a single-process pot of everything (rollout eats roughly 80% of a PPO step), how the Actor / Critic / Reference / Reward roles decouple onto separate GPU pools, how vLLM or SGLang serves as the rollout engine, the PPO and GRPO objectives and the price of deleting the Critic, the two weight-sync paths (Ray Object Store vs NCCL broadcast), and how the same stack serves both text RLHF and robot VLA RLAIF. Complements the inference-side optimization in Inference Systems Infrastructure Notes, each post with a Chinese counterpart.</p>
+      <p class="series-tag">Series · 2 episodes (ongoing). Filling a gap the site previously had: the training-side infrastructure shared by LLMs and robots. The opening post covers distributed RL training — why RLHF cannot run as a single-process pot of everything (rollout eats roughly 80% of a PPO step), how the Actor / Critic / Reference / Reward roles decouple onto separate GPU pools, how vLLM or SGLang serves as the rollout engine, the PPO and GRPO objectives and the price of deleting the Critic, the two weight-sync paths (Ray Object Store vs NCCL broadcast), and how the same stack serves both text RLHF and robot VLA RLAIF. The second post covers CISPO (the RL algorithm from MiniMax-M1) — clipping the importance-sampling weight instead of the token update, fixing PPO / GRPO wiping out the gradient of low-probability critical turn words (However / Wait / Aha) with roughly 2x speedup; M4 carries CISPO on for large-scale training stability, with CISPO handling the single-point update and MOPD the multi-point merge. Complements the inference-side optimization in Inference Systems Infrastructure Notes, each post with a Chinese counterpart.</p>
       <ul class="post-list">
         {rln.map((p) => (
           <li><a href={p.href}>{p.title}</a><div class="date">{p.date}</div></li>

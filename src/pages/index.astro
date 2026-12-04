@@ -102,6 +102,7 @@ const ag = [
 ];
 const rl = [
   { href: base + 'blog/rl1-distributed-rl-training', title: '（一）分布式 RL 训练——PPO / GRPO 怎么从单卡跑到多机', date: '2026-09-11' },
+  { href: base + 'blog/rl2-cispo', title: '（二）CISPO——裁剪重要性采样权重，而不是裁剪 token', date: '2026-12-04' },
 ];
 const aihotMods = import.meta.glob('./blog/aihot-*.md', { eager: true }) as Record<string, any>;
 const aihot = Object.entries(aihotMods)
@@ -363,7 +364,7 @@ const totalBi = totalAll - aihot.length;
       <p class="cat-note">推理之外的两块：把模型训出来的那一侧（RL 训练基础设施），以及把模型用起来的那一侧（Agent 定义的负载形态）。</p>
 
       <h2 id="s-rl">强化学习训练手记</h2>
-      <p class="series-tag">系列 · 共 1 篇（开篇，持续更新）。补上站内此前缺失的一块：大模型与机器人共用的「训练侧」基础设施。开篇讲分布式 RL 训练——为什么 RLHF 不能单进程一锅炖（rollout 占一个 PPO step 约 80% 时间）、Actor / Critic / Reference / Reward 四角色怎么解耦到独立 GPU 池、vLLM 或 SGLang 如何充当 Rollout Engine、PPO 与 GRPO 的损失公式与「去掉 Critic」的代价、Weight Sync 的 Ray Object Store 与 NCCL 两条路径，以及它如何同时服务文本 RLHF 与机器人 VLA 的 RLAIF。与「推理系统基础设施手记」的推理侧优化互为表里，每篇附英文对照。</p>
+      <p class="series-tag">系列 · 共 2 篇（持续更新）。补上站内此前缺失的一块：大模型与机器人共用的「训练侧」基础设施。开篇讲分布式 RL 训练——为什么 RLHF 不能单进程一锅炖（rollout 占一个 PPO step 约 80% 时间）、Actor / Critic / Reference / Reward 四角色怎么解耦到独立 GPU 池、vLLM 或 SGLang 如何充当 Rollout Engine、PPO 与 GRPO 的损失公式与「去掉 Critic」的代价、Weight Sync 的 Ray Object Store 与 NCCL 两条路径，以及它如何同时服务文本 RLHF 与机器人 VLA 的 RLAIF。第二篇讲 CISPO（MiniMax-M1 提出的 RL 算法）——裁剪重要性采样权重而非 token 更新，专治 PPO / GRPO 把低概率关键转折词（However / Wait / 然而）的梯度裁没的缺陷，官方实测约 2× 加速；M4 延续 CISPO 保障大规模训练稳定性，与 MOPD 多教师蒸馏一个管「单点更新」一个管「多点合并」。与「推理系统基础设施手记」的推理侧优化互为表里，每篇附英文对照。</p>
       <ul class="post-list">
         {rl.map((p) => (
           <li><a href={p.href}>{p.title}</a><div class="date">{p.date}</div></li>

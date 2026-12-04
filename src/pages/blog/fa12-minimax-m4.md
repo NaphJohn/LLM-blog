@@ -299,7 +299,7 @@ M4 的强化学习走一条「先铺开、再收拢」的路：
 - **sys3（MSA / CSA / HCA）**：MSA2 仍是「不压缩 KV、只选重要位置 + 省 KV 头」这一支的最新形态，可与 DeepSeek 的 CSA 压缩路线、HCA 分层路线对照阅读。
 - **sys6 / sys10 / sys11 / sys12（HiSparse / HiCache / Mooncake）**：MFlashKV 是「厂商亲自把 KV 下沉 SSD」的官方答案，与这三篇的分层 KV / 外置 KV 是同一主题的工业实现。
 - **sys13（MoE 专家并行通信）**：M4 的 2.74T MoE 在国产芯片上的 TP/EP 切分、All-to-All 通信，直接套用这篇的 Dispatcher / DeepEP / EPLB 框架。
-- **fa4 / rl1（DeepSeek V4 / 分布式 RL）**：MOPD 的 28 领域专家 + 多教师在线蒸馏，以及「RL 算力 20% 并计划提到 50%」，是训练侧「后训练主导」趋势的最新实证。
+- **fa4 / rl1 / rl2（DeepSeek V4 / 分布式 RL / CISPO）**：MOPD 的 28 领域专家 + 多教师在线蒸馏，以及「RL 算力 20% 并计划提到 50%」，是训练侧「后训练主导」趋势的最新实证；M4 延续的 CISPO（裁 IS 权重、保关键 token 梯度）已单独成篇，见 rl2。
 - **op1 / op3（MLA 算子 / EagleQBSA）**：MSA2 的 KV-sharing MQA 与索引压缩，是继 MLA 之后的又一套「省 KV + 省索引」算子设计，适合下一步做算子级拆解。
 
 > 下一篇若权重开源，可继续做 fa13：把 MSA2 的完整 Attention 计算流程、Block 索引预测与 MFlashKV 数据流拆成算子级伪代码（对照 op1 的 MLA 写法）。

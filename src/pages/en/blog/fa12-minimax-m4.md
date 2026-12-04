@@ -299,7 +299,7 @@ A few things to flag while verifying the figures:
 - **sys3 (MSA / CSA / HCA)**: MSA2 is still the "compress no KV, only pick important positions + cut KV heads" branch, readable next to DeepSeek's CSA compression and HCA hierarchy.
 - **sys6 / sys10 / sys11 / sys12 (HiSparse / HiCache / Mooncake)**: MFlashKV is the official "a vendor itself offloads KV to SSD" answer, the industrial realization of the same tiered-KV / external-KV theme.
 - **sys13 (MoE expert-parallel communication)**: the TP/EP slicing and all-to-all communication of a 2.74T MoE on domestic chips reuse this post's Dispatcher / DeepEP / EPLB frame directly.
-- **fa4 / rl1 (DeepSeek V4 / distributed RL)**: MOPD's 28 specialists plus multi-teacher on-policy distillation, and "RL compute 20% planned to 50%," are the latest evidence of the training-side "post-training leads" trend.
+- **fa4 / rl1 / rl2 (DeepSeek V4 / distributed RL / CISPO)**: MOPD's 28 specialists plus multi-teacher on-policy distillation, and "RL compute 20% planned to 50%," are the latest evidence of the training-side "post-training leads" trend; the CISPO algorithm M4 carries on (clip the IS weight, keep the critical-token gradient) now has its own post, rl2.
 - **op1 / op3 (MLA operator / EagleQBSA)**: MSA2's KV-sharing MQA and index compression are another "save KV + save index" operator design after MLA, ready for an operator-level teardown next.
 
 > Next, once the weights are open, fa13 can continue: turn MSA2's full attention flow, block index prediction and the MFlashKV dataflow into operator-level pseudocode (mirroring the MLA treatment in op1).
