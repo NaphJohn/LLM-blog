@@ -51,7 +51,7 @@ layout: ../../layouts/BlogPost.astro
 | | `ep` | 推测解码手记 | Speculative Decoding Notes | 8 | ep1–ep8 | `#s-spec` | 本博客起点：draft/verify → DFlash / DSpark / EAGLE-3 / MTP → DFlash 2 |
 | | `op` | 算子讲解手记 | Operator Notes | 3 | op1–op3 | `#s-op` | MLA 算子逐行伪代码、**模型量化谱系总表（qt 系列导读入口）**、**EAGLE QBSA** |
 | | `qt` | 量化手记 | Quantization Notes | 7 | qt1–qt7 | `#s-qt` | **新增（2026-10-27）**：量化基本语言 → RTN/GPTQ（OBS 推导）→ SmoothQuant/AWQ → QuaRot/SpinQuant/DuQuant（W4A4）→ KV Cache 量化与 FP4 → **QAT（STE/PACT/LSQ）** → **量化的三个边界（投机解码/MLA/端侧）** |
-| **二 · 推理系统与工程** | `sys` | 推理系统基础设施手记 | Inference Systems Infrastructure Notes | 13 | sys1–sys13 | `#s-sys` | NUMA/PCIe/NIC → Ring Attention → 注意力改造 → 蒸馏 → KV Cache 全景与工程实现 → DCP / PD 分离 → HiCache L2 昆仑芯调优 → **Mooncake** → **MoE 专家并行通信与计算（Dispatcher / DeepEP / Grouped GEMM / EPLB）** |
+| **二 · 推理系统与工程** | `sys` | 推理系统基础设施手记 | Inference Systems Infrastructure Notes | 13 | sys1–sys13 | `#s-sys` | NUMA/PCIe/NIC → Ring Attention → 注意力改造 → 蒸馏 → **HiSparse 选型评估与生产落地（四象限选型 + 8×H200 实测 + 三项优化 + 8 项 PR）** → KV Cache 全景与工程实现 → DCP / PD 分离 → HiCache L2 昆仑芯调优 → **Mooncake** → **MoE 专家并行通信与计算（Dispatcher / DeepEP / Grouped GEMM / EPLB）** |
 | | `fw` | vLLM 与 SGLang 框架解码手记 | vLLM & SGLang Serving Notes | 10 | fw1–fw10 | `#s-fw` | 推理引擎原理、前沿对抗、版本演进、选型、Wan2.2 / vLLM-Omni、**DeepInfer 生产级推理栈** |
 | **三 · 多模态与具身** | `vla` | VLA 解码手记 | VLA Notes | 9 | vla1–vla9 | `#s-vla` | 「动手」能力：动作生成 → π 系列 → 国内玩家 → 世界模型 → RT-1 → V-JEPA 2 → Dreamer V3 → Octo |
 | | `mm` | 多模态解码手记 | Multimodal Decoding Notes | 5 | mm1–mm5 | `#s-mm` | 对齐范式 → VLM → 生成模型 → VLA/世界模型 → 高效系统 |

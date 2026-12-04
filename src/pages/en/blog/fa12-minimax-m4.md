@@ -61,6 +61,18 @@ For anyone tracking SGLang HiCache / Mooncake / KV-cache tiering, this is the of
 <p class="cap">Fig. 1: The four threads of M4 — MSA2 (model), MFlashKV (KV system), MOPD (training), Ascend 950DT (chips) — all circle one center: cutting HBM dependence and pushing compute utilization to the power wall on non-NVIDIA silicon.</p>
 </div>
 
+The table below is a quick principle scan of the five optimizations — keep each one's one-line principle and what it saves in mind; sections 3-6 then unpack the mechanics one by one.
+
+| Optimization | One-line principle | What it saves |
+|---|---|---|
+| **MSA2 sparse attention** | turn "each token attends to all history" into "only the index-selected critical blocks"; store, compute and index all shrink | KV footprint + attention compute |
+| **MFlashKV tiered KV** | hot KV stays in HBM, cold KV goes to SSD; lookahead prediction hides the slow reads | HBM KV occupancy |
+| **MOPD multi-teacher distillation** | train 28 domain specialists divide-and-conquer, then distill them into one | RL training compute + stability |
+| **CISPO clip the IS weight** | clip the weight, not the token, keeping critical-turn-word gradients (full mechanism in <a href="/LLM-blog/blog/rl2-cispo">rl2</a>) | training efficiency (~2x) |
+| **Heterogeneous chip adaptation** | model-side HBM savings compensate chip-side HBM / compute shortage | less reliance on NVIDIA |
+
+These five land on the same point the report opens with — model-system co-design: **subtract the two scarce resources, HBM and compute, from four directions at once — model architecture, KV system, training algorithm, and chip adaptation** — to end up with a huge MoE that can fully use non-NVIDIA silicon.
+
 ## 2. Specs: Parameters Grew, but Active Parameters Grew 2.8x Too
 
 The basics first, official figures:
