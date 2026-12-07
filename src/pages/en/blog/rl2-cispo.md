@@ -88,7 +88,43 @@ The key difference is two-fold:
 
 So the word "clip" targets different things in the two algorithms: PPO clips the update, CISPO clips the weight.
 
-> For rigor: the formulas above are illustrative "which quantity changed" sketches, not a verbatim reproduction of the M1 paper loss. The exact CISPO objective, clip bounds, and KL / entropy regularizers should be read from the MiniMax-M1 paper; this post only pins down the structural divergence from PPO / GRPO.
+### The exact objective: put the clip inside a stop-gradient
+
+Those two lines are a sketch of "which quantity changed." Writing out the exact form from the M1 paper makes the structural divergence much clearer:
+
+```text
+                     1          [                                                    ]
+J_CISPO(theta) = E[ ───────── · Σ  sg[ min(r_{i,t}(theta), c) ] · A_{i,t} · log pi_theta(y_{i,t} | x, y_{i,<t}) ]
+                    Σ_i |y_i|    i,t
+
+  where  r_{i,t}(theta) = pi_theta(y_{i,t} | x, y_{i,<t}) / pi_old(y_{i,t} | x, y_{i,<t})   <- IS weight
+         sg[·]          = stop-gradient (value forward, no gradient back)
+         c              = clipping constant (upper bound)
+         Σ_i |y_i|      = total effective tokens across the group
+```
+
+Split that expression into three design points, each corresponding to one difference from PPO / GRPO:
+
+| Design point | PPO / GRPO | CISPO | Consequence |
+|---|---|---|---|
+| **What is clipped** | `min(r·A, clip(r, 1-eps, 1+eps)·A)` — the whole product | only `r` itself, with `sg` blocking the backward pass | gradient **not zeroed**, only capped |
+| **Where the gradient comes from** | multiplies `r`; zeroed once clipped | multiplies `log pi_theta`; `r` degrades to a constant weight | critical tokens always have gradient |
+| **Normalization denominator** | per token or per sequence | the group's **total effective token count** | removes short/long-trajectory bias |
+
+**Point one: `sg` is the hinge of the whole thing.** Note that CISPO's gradient is taken with respect to `log pi_theta` — `sg[min(r, c)]` is treated as a **constant weight** in the backward pass and is not differentiated. So:
+
+- when `r_{i,t} <= c` (a normal token): the weight is just `r_{i,t}`, equivalent to standard REINFORCE importance-sampling correction, unbiased;
+- when `r_{i,t} > c` (a low-probability but critical turn word): the weight is cut down to `c`, so **the gradient shrinks but does not vanish**.
+
+Contrast PPO: on hitting the upper bound, `min` picks the `clip(r)·A` term, and its derivative with respect to theta is identically zero in the region where `r` was truncated — **the gradient disappears entirely**. This is not a difference of "clipping more" versus "clipping less"; it is the difference between **having a gradient and having none**. That is why CISPO can learn "However" and GRPO cannot.
+
+**Point two: why the token-count normalization is necessary.** Under "average per trajectory" weighting, each token's weight gets diluted in long trajectories and inflated in short ones — so while the length distribution is shifting violently during early RL (the model is still learning to write longer CoT), the gradient scale swings wildly. Dividing by the **total effective token count** in the group makes each token's contribution additive and comparable within a batch, independent of trajectory length. GRPO's per-sequence averaging lacks this.
+
+**Point three: only an upper bound `c`, no lower bound `1-eps`.** PPO clips both sides (`1-eps` to `1+eps`) because it wants to limit "how far this step travels." CISPO only needs to cap the upper bound — **the lower-bound case corresponds to "the new policy sharply lowered some token's probability," which is exactly the legitimate case where the gradient should push the other way and needs no clipping.** This is also why it can be written in REINFORCE form: one-sided capping does not break the unbiased direction of importance sampling.
+
+> A note on sourcing: the expression above is organized from the structure of the M1 paper's objective, with notation unified so it lines up against rl1's GRPO formula; the paper may also carry KL / entropy regularizers and specific length-normalization implementation details. What this post pins down is the **structural divergence** (what is clipped, where sg sits, what the denominator is), not a verbatim reproduction.
+
+> A note on sourcing: the expression above is organized from the structure of the M1 paper's objective, with notation unified so it lines up against rl1's GRPO formula; the paper may also carry KL / entropy regularizers and specific length-normalization implementation details. What this post pins down is the **structural divergence** (what is clipped, where sg sits, what the denominator is), not a verbatim reproduction.
 
 ## 3. Why a Critical Token Loses Gradient "Forever"
 

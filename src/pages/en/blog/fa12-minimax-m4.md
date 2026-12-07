@@ -159,6 +159,57 @@ All 68 attention layers of M4 use MSA2. This is the second generation after M3's
 
 Read the performance numbers carefully: **per-token KV cache down 4x, prefill throughput up 4.48x, decode throughput up 8x** are all "versus the previous generation of sparse attention (M3's MSA)," **not a blanket claim for every hardware and batch size.** Their meaning is directional — MSA2's KV overhead really did come down a lot — not an acceleration ratio you can paste anywhere.
 
+### MSA2 vs MSA: the four changes, item by item
+
+The four components above say *what* was done. What is worth memorizing is *which parameters changed* — because every bit of MSA2's gain over MSA can be reverse-engineered from four concrete numbers:
+
+| Dimension | MSA (M3 era) | MSA2 (M4) | Multiplier |
+|---|---|---|---|
+| **KV structure** | conventional multi-head KV, each head cached separately | 128 Query Heads share **1** KV Head, single head at **256 dims** | per-token KV footprint **down 4x** |
+| **Positional encoding** | RoPE applied to all dims | RoPE only on the **first 64 dims**; Value takes the **last 192 non-rotated dims** | KV footprint unchanged |
+| **Block granularity** | 128 tokens per block, 16 blocks selected | **16 tokens per block**, **128** blocks selected | granularity **8x finer**, budget constant at 2048 tokens |
+| **Index compression** | more index heads, index keys uncompressed | **16 Index Query Heads + 1 Index Key Head**; 4 consecutive index keys compressed into 1 representative vector | index compute / cache **down 4x** |
+| **Index timing** | computed on the fly in the current layer | layer n's index is computed after the **n−2 layer's** attention, before its MoE | latency hidden |
+
+**Item 1 hides a real fork in the road: why the Value carries no RoPE.**
+
+In MSA2's cache, each token stores only **one 256-dim vector** $c_i$ per layer, serving simultaneously as key and value — that is where the shared-KV savings come from. But this creates a problem: if the value reuses the fully rotated key, the attention output ends up carrying absolute position information.
+
+DeepSeek-V4 solves it by applying a **reverse rotation** (VO-RoPE) to the output to cancel it out. MiniMax points out that this does not hold at low precision: reverse rotation cancels exactly only in exact arithmetic, and when the intermediate representation is stored in BF16 / FP8, rotation produces **irreversible rounding error** on the outlier channels inside — the error is rounded first and cancelled second, so the information is already gone.
+
+MSA2 therefore splits $c_i$ into a rotated segment and a non-rotated segment:
+
+```text
+c_i = [c_i^R ; c_i^N]          # split into two segments
+k_i = [R_i · c_i^R ; c_i^N]    # key: first 64 dims rotated, last 192 as-is
+v_i = c_i^N                    # value: takes only the last 192 (non-rotated)
+```
+
+where $d=256$ and $d_R=64$. **The key is still the full 256 dims**, so expressiveness does not drop and KV footprint does not grow; the price is that the value gives up those 64 dims, buying a clean escape from the numerical trap of reverse rotation. It is a textbook "trade a little expressiveness for numerical stability" call.
+
+**The real driver behind item 2 is not precision — it is the SSD page size.** The block shrank from 128 tokens to 16, ostensibly because "finer blocks select more precisely," but the hard constraint comes from MFlashKV in the next section:
+
+```text
+16 tokens x 256 dims x 8 bit = 4096 Byte = 4 KiB
+                                          ^
+                                  exactly one SSD physical page
+```
+
+This is **model architecture changing to fit the physical spec of the storage medium**, not a pure algorithmic optimization — section 4 unpacks it.
+
+**Item 4 is not just about saving compute either.** Computing the index two layers ahead manufactures a time window spanning "two MoE blocks plus one attention block" — and that window is the **only** place MFlashKV's asynchronous SSD reads can fit. Without lookahead, SSD read latency lands directly on the decode critical path.
+
+The four official micro-benchmark numbers (sparse-attention core operator only):
+
+| Scenario | MSA2 throughput vs MSA |
+|---|---|
+| BF16 forward | **3.98x** |
+| BF16 backward | **1.54x** |
+| FP8 prefill | **4.48x** |
+| FP8 decode | **8x** |
+
+Backward gaining only 1.54x is reasonable — what is saved is mostly KV reads and forward sparse compute, and the backward gradient path does not benefit proportionally. It also shows MSA2's gain structure is **clearly inference-biased** (decode at 8x is the highest), consistent with M4's overall design intent of "inference efficiency feeding RL rollout."
+
 ## 4. Innovation Two: MFlashKV, KV Cache Offloaded to SSD
 
 Traditionally the KV cache lives entirely in HBM / GPU memory, so long context slams straight into the HBM capacity wall. MFlashKV tiers the runtime KV cache:
@@ -208,6 +259,40 @@ MFlashKV will immediately remind you of three things covered in the sys series, 
 
 The key conclusion: **MFlashKV is not "HiCache with the storage medium swapped to SSD."** Its core is not "how much can you store" but "predict which block you will read next and hide the load latency inside compute." That ability comes from MSA2's lookahead index prediction — the sparse-attention index is precisely the ready-made signal for "which KV the next layer should read." So MFlashKV and MSA2 are a **paired design**; if you strip MFlashKV out as an ordinary external KV backend, you lose the predict-prefetch synergy.
 
+### Two engineering details behind "no extra overhead"
+
+**① How read amplification is eliminated: aligning block size to the SSD physical page.**
+
+Earlier we saw MSA2 cut blocks from 128 tokens to 16. The real reason is here:
+
+```text
+1 block = 16 tokens x 256 dims x 8 bit = 4096 Byte = 4 KiB
+                                          ^
+                                  exactly one SSD physical page
+```
+
+Keep MSA's 128-token blocks and one block is 32 KiB, spanning 8 physical pages; reading that block from SSD drags all 8 pages into memory, and most of those tokens are useless for the segment — that is **read amplification**. A 16-token block reads exactly one page, not a byte more.
+
+It also explains why MSA2 raised the selected-block count from 16 to 128: blocks are 8x finer, so covering the same information needs more blocks, but **the per-attention budget stays 2048 tokens (128 x 16) and the compute is unchanged**. It is a "trade index overhead for storage friendliness" swap — and the 4x index compression on the index side (section 3, item 4) pushes that cost right back down.
+
+**② Async I/O bypasses the CPU: the two-kernel design.**
+
+Traditional offload runs "GPU misses a page → notify CPU → CPU issues I/O → CPU polls and waits → GPU resumes," occupying the CPU the whole way and polling repeatedly. MFlashKV splits it into two GPU-driven kernels:
+
+| Kernel | Responsibility |
+|---|---|
+| **Submit kernel** | once the missing block ID is confirmed, fires a 4 KiB-aligned read request and exits without waiting |
+| **Complete kernel** | checks whether the data is ready before the target layer starts |
+| **Lookahead** | supplies two layers of compute time as the window for those two kernels to hand off |
+
+The CPU never intervenes per operation and never polls residently. Disk latency is covered by the previous layer's matmuls (two MoE blocks plus one attention block), which is why the official claim of "substantially reducing HBM usage without introducing extra overhead" holds.
+
+**③ A boundary that must be drawn: what is offloaded is KV, not weights.**
+
+MFlashKV offloads the **runtime KV cache**, not model weights. The 2.74T parameters still have to sit in HBM, sharded by expert parallelism / tensor parallelism. It solves "KV gets too long at million-token context," not "the model is too big to fit" — two things that get conflated constantly.
+
+One implicit cost worth recording: an 8-bit cache means dequantization on read-back, extra work inside the operator. But against the HBM capacity saved — and the **concurrent request count** that buys — the trade is worth it, especially on domestic chips with half the GB300's HBM, where capacity is itself the tightest constraint.
+
 ## 5. Innovation Three: MOPD, Scale-out Then Scale-in RL Training
 
 M4's RL follows a "spread out, then pull back in" route:
@@ -251,6 +336,30 @@ Two points worth pulling out:
 
 1. **RL compute is 20%, planned to double to 50%.** This confirms the judgment that keeps showing up in fa4 / rl1: post-training (RL + distillation) is replacing pre-training as the main source of "intelligence." The report's line that "RL and evaluation account for 30–40% of total R&D compute" is even more direct — **inference efficiency and training efficiency matter equally, because during RL the model is being served and trained at the same time.** This explains why M4 spends so much on MSA2 / MFlashKV inference optimization: not just to serve users, but to feed its own RL rollouts.
 2. **MOPD is "multi-teacher" distillation.** This extends the single-teacher knowledge distillation in sys4, but the 28 domain specialists themselves are multiple teachers, finally unified via on-policy distillation — the essential difference from ordinary "SFT then merge."
+
+### RSI: the model took part in its own R&D
+
+The "RSI share of R&D compute ~15%" cell in the table above is the easiest one to gloss over as a decorative number, but it is in fact the strongest single signal in the whole report.
+
+**RSI = Recursive Self-Improvement.** Literally "the model improves the next model." The concrete form given in the M4 report is: **early versions of M4 actually participated in their own R&D pipeline**, covering —
+
+| Stage | What the model concretely did |
+|---|---|
+| **RL data construction** | helped generate and filter RL training prompts and trajectories, widening rollout coverage |
+| **RFT (rejection-sampling fine-tuning)** | produced candidate solutions and helped filter them, supplying data to the SFT stage |
+| **Infra optimization** | participated in tuning training/serving infrastructure, including operator- and parallelism-level problem localization |
+| **Training monitoring** | participated in anomaly detection and diagnosis during training, watching the loss curves so humans did not have to |
+
+Together these account for roughly **15% of total R&D compute, still rising**.
+
+Why this number matters more than "RL is 20%":
+
+1. **It changes the marginal cost structure of R&D itself.** Traditionally each model generation is bought with more people, more cards, more data; RSI means one stretch of the R&D chain is paid for by the model. 15% is not "the model did some chores" — it is a substantial share of R&D compute already circulating inside the loop.
+2. **It explains why the 28 specialists are distributed the way they are.** Among the 28: coding 9, terminal/agent 6, computer use 4 — exactly the directions where a model can do R&D work. The domain distribution of the specialist pool *is* RSI's infrastructure: the model has to be strong enough at coding / agent / computer use before infra optimization and training monitoring are on the table.
+3. **It is the extreme form of the "post-training leads" trend.** Saying RL goes from 20% to 50% describes migration in **compute allocation**; RSI describes migration of **the R&D agent** — from "humans spend compute to train models" toward "models spend compute to improve models." The first is a change in quantity; the second is a change in structure.
+4. **A boundary that must be drawn: RSI ≠ fully automated R&D.** 15% is "participated," not "led." Data filtering, design decisions and final acceptance stay with humans; the model takes the parts of the pipeline that are verifiable, batchable, and have clear feedback signals. Reading it as "M4 trained M4 itself" is over-interpretation.
+
+Set against the distributed RL in rl1 and CISPO in rl2: RSI is progress at the **training-objective** layer (who produces the training signal), CISPO is progress at the **optimizer** layer (how the signal becomes a stable gradient). Stack the two and you have the full picture of M4's post-training stage.
 
 ## 6. Heterogeneous Chips: the Official Ascend 950DT Numbers
 
