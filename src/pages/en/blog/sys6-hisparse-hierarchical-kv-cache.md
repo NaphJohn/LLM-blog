@@ -30,7 +30,7 @@ Look at the hardware trajectory first. Single-GPU HBM capacity growth lags far b
 | Generation | Per-GPU HBM capacity | Bandwidth | Time / status |
 |---|---|---|---|
 | B300 (Blackwell Ultra) | 288 GB HBM3e | ~8 TB/s | In production |
-| Rubin (VR200 / R100) | 288 GB HBM4 (capacity flat) | ~22 TB/s (~2.8x) | 2026 |
+| Rubin (VR200 / R100) | 288 GB HBM4 (capacity flat) | ≈22 TB/s (≈2.8x) | 2026 |
 | Rubin Ultra (VR300) | 1 TB HBM4e (4 die per package) | — | Planned 2027 H2, ~600 kW per rack |
 | Feynman | Undisclosed | — | Planned 2028 |
 
@@ -73,7 +73,7 @@ Their **latency budgets** differ by orders of magnitude, which decides why slow 
 
 HiSparse's core idea is to **decouple in-flight KV storage from per-step attention**: on the Decode node, host DRAM holds the full in-flight sequences, while the GPU reserves only a small fixed-slot physical hot buffer per request (`device_buffer_size`, e.g. 4K~8K); each step, after the lightweight indexer picks top-k, the missed KV blocks are swapped into the GPU over PCIe on demand.
 
-As the paper notes, the payoff comes from the **batch-size effect**: one extra microsecond-level H2D scheduling adds 2~3ms to a single request's step time, but by compressing per-request memory several-fold, the same GPU hosts 2.67~2.73x more in-flight requests and finally saturates otherwise-idle Tensor Cores — a multi-fold steady-state throughput gain.
+As the paper notes, the payoff comes from the **batch-size effect**: one extra microsecond-level H2D scheduling adds 2–3ms to a single request's step time, but by compressing per-request memory several-fold, the same GPU hosts 2.67–2.73x more in-flight requests and finally saturates otherwise-idle Tensor Cores — a multi-fold steady-state throughput gain.
 
 This route is not NVIDIA-only: Huawei adapts the same mechanism on Ascend (arXiv:2609.37538), continuing upstream SGLang hardware-backend integration. This confirms that "offloading in-flight active KV to host pinned memory" has become a general evolution direction for long-context inference.
 
@@ -203,13 +203,13 @@ The Decode nodes use **data-parallel attention** (`--enable-dp-attention --dp-si
 | High-concurrency chat | 1.00x | 0.99x | 1K / 1K | 1.0 | 2,048 | 256 | 256 | 5,252 | 5,199 | Memory not saturated |
 | Reasoning long thinking | 1.00x | 0.96x | 4K / 16K | 0.25 | 20,480 | 256 | 256 | 5,161 | 4,965 | Memory not saturated |
 
-In memory-saturated long-sequence scenarios, HiSparse lifts in-flight concurrency **2.67~2.73x** and steady throughput **2.19~2.21x (+119%~+121%)**; with 900GB/s NVLink masking the swap-in latency, TPOT degrades by only 1~2ms.
+In memory-saturated long-sequence scenarios, HiSparse lifts in-flight concurrency **2.67–2.73x** and steady throughput **2.19–2.21x (+119%–+121%)**; with 900GB/s NVLink masking the swap-in latency, TPOT degrades by only 1–2ms.
 
 ### 5.2 Key Findings: Performance Regularities
 
 1. **Steady throughput**: for short/medium sequences (1K/1K, 4K/16K) the DSA and HiSparse curves nearly overlap, rising to ~5,200 tok/s; for long sequences (32K/8K, 40K/20K) they diverge past 60 concurrency — DSA caps at 2,034 / 1,684 tok/s on HBM exhaustion, while HiSparse climbs to 4,452 / 3,724 tok/s.
 2. **Running concurrency**: DSA is truncated at 88 / 72 in-flight requests on 32K/8K and 40K/20K, the rest queueing; HiSparse extends to 240 / 192, freeing Tensor Core compute.
-3. **TPOT**: from 8 to 256 concurrency, TPOT stays in 22~52ms, HiSparse adding only 1~2ms — 900GB/s NVLink masks the dynamic top-k swap-in latency.
+3. **TPOT**: from 8 to 256 concurrency, TPOT stays in 22–52ms, HiSparse adding only 1–2ms — 900GB/s NVLink masks the dynamic top-k swap-in latency.
 4. **TTFT**: on long-input (8K/1K) workloads, even with Decode memory unsaturated, TTFT rises from 0.2s to 81s with concurrency due to Prefill chunk-compute queueing. **For R ≥ 8 long-input workloads, the bottleneck is Prefill compute, not Decode storage** — scale Prefill instances (e.g. 2P1D / 4P1D) instead.
 
 ---
@@ -279,7 +279,7 @@ On the same two 8xH200 nodes running GLM-5.2-FP8, we compared native HiSparse ag
 **Summary**:
 
 1. **Ultra-long prompts stably admitted**: in S1 the native build rejected a 262K request because admission misused the physical slot count (cap 190,266); after the fix, the 8xH200 node runs 56 concurrent requests at 1,148 tok/s Decode throughput.
-2. **Same memory budget, +67% concurrency, +53%~60% throughput**: after −40.0% per-token memory, the 172K scenario went 48→80 concurrent and 40K/20K went 144→240, with steady throughput +60% / +53%; TPOT rises only 8%~13% naturally with batch size.
+2. **Same memory budget, +67% concurrency, +53%–60% throughput**: after −40.0% per-token memory, the 172K scenario went 48→80 concurrent and 40K/20K went 144→240, with steady throughput +60% / +53%; TPOT rises only 8%–13% naturally with batch size.
 3. **Single-copy shared prefix**: in the 40K/20K (75% shared prefix) saturation test, native consumed 95.5 GB/rank at 144 concurrent, while the optimized build reuses one prefix copy and drops to 61.2 GB/rank (−36%) at 240 concurrent; 172K full-hit TTFT p50 fell from 13.45s to 1.14s (−92%).
 4. **Zero overhead under non-saturation, zero retraction under saturation**: at online-like load (median ~95 concurrent) TPOT is identical before and after (p50 47.8ms vs 47.9ms, p99 49.4ms); all three saturation tests completed with no deferrals or retractions.
 
