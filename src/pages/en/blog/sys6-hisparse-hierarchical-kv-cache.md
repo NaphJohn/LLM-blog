@@ -312,11 +312,26 @@ We submitted 8 core PRs to upstream SGLang, several now in the official core-per
 
 ## 9. Summary and Roadmap
 
+### 9.1 Landing on a domestic platform (high-level results)
+
+> One line: **the same idea — KV lives in host memory while the device keeps only a hot buffer — holds on a domestic accelerator too; the gain still comes from capacity, not from step time.**
+
+We reproduced it on a domestic heterogeneous accelerator platform with the same sparse-decoding stack. Conclusions only, no implementation detail:
+
+- **Throughput**: steady-state throughput improves **38%–106%** on long-context, high-concurrency workloads, and roughly **+60%** end to end with PD disaggregation.
+- **Concurrency**: in-flight requests per card rise from **5–6 to 21–22** — that is the real multiplier behind the throughput gain.
+- **Cost**: per-request TPOT rises about **83%–94%**. Every step pays one extra host-to-device swap-in sitting on the critical path; you are trading per-token latency for requests in flight.
+- **The boundaries do not move**: right after enabling, before capacity is filled, it is a **net loss** (measured 22% below the baseline at one point), and it only overtakes once capacity and scheduling are fixed; when the context fits in HBM, it is not worth enabling either.
+
+So the cross-platform conclusion is identical: **the ceiling is set by the HBM capacity constraint, not by the vendor**; what changes between platforms is only how the swap-in path is implemented and how much room it leaves for tuning.
+
+### 9.2 Roadmap
+
 Toward scaled production and heterogeneous hardware, the roadmap is:
 
 | Dimension | Core work | Key actions | Timeline |
 |---|---|---|---|
-| Domestic heterogeneous migration | Kunlun P800 / P900 / M100 adaptation | swap-in kernel-averaged transfer under chip topology and PCIe, hot-buffer tuning, hskmove + Indexer pipelining; zero-intrusion integration via UnifiedRadixCache component_registry_override | 2026 Q4 ~ 2027 Q1 |
+| Domestic platform deepening | Multi-generation domestic accelerator coverage | swap-in transfer averaging under chip topology and PCIe, hot-buffer tuning, transfer-operator and indexer pipelining; zero-intrusion integration via the Unified Radix Cache extension point | 2026 Q4 ~ 2027 Q1 |
 | Upstream PR closure | Core optimizations merged to main | Merge #47221; close #37617 / #34847 / #50075; land #49326 and #51559 with #43098 / #43699 | 2026 Q4 ~ 2027 Q1 |
 | Full-chain storage substrate | Prefill and Decode tiered-cache fusion | Prefill-tier prefix cache to cut TTFT recompute; Decode HiSparse + Host-tier Radix to carry in-flight context with incremental transfer | 2027 Q2 |
 | Multi-node routing | Prefix-aware routing | Hash-based dispatch of same-prompt / long-background requests to fixed Decode nodes, maximizing per-node Radix-tree hit rate | 2027 Q3 |
