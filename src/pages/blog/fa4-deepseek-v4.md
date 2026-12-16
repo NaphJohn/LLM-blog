@@ -86,3 +86,7 @@ layout: ../../layouts/BlogPost.astro
 - **推理成本曲线继续下探**：KV 与每 token 算力被压到 1/10~1/20 量级，直接利好**端侧 / 机载实时模型**与**长程 Agent**——具身智能的成本拐点更近。
 - **能力商品化加速**：三家全开源（MIT/Apache），"前沿模型能力"不再是壁垒，**壁垒转移到数据、工程、生态与场景**。
 - **训练降本（Muon / FP4 / OPD）**意味着小团队也能训出强模型，利好**国产算力与垂直模型**生态。
+
+---
+
+**续篇：** 本篇站在架构侧讲 V4 的 CSA + HCA，系统侧「KV Cache 到底被压了多少、四代怎么相乘」另有一篇完整拆解——见 [`sys15-deepseek-kv-cache-compression`](../sys15-deepseek-kv-cache-compression)（MLA → DSA → CSA/HCA → V4.1 CSA2，含 1M 上下文 83.9→9.62 GiB 的逐项核算与口径清单）。

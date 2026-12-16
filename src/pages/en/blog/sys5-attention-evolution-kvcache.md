@@ -228,3 +228,5 @@ HiCache
 - **Long-context training (Ring Attention)** — see [`sys2-ring-attention`](/blog/sys2-ring-attention)
 
 This post is the first attempt to pull the "compression direction" thread scattered across those posts into one complete chain from MHA to HiCache.
+
+**Follow-up:** this post only sketches DeepSeek. The full treatment is in [`sys15-deepseek-kv-cache-compression`](/blog/sys15-deepseek-kv-cache-compression), which breaks MLA, DSA, CSA, HCA and CSA2 into four multiplying axes, entry, read, sequence, and layer plus precision, and settles the memory bill at 1M context.

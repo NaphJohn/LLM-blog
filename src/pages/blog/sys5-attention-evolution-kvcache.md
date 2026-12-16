@@ -228,3 +228,5 @@ HiCache
 - **长上下文训练（Ring Attention）** → 见 [`sys2-ring-attention`](../sys2-ring-attention)
 
 本文是把上面散落各篇的「压缩方向」主线，第一次串成一条从 MHA 到 HiCache 的完整链。
+
+**续篇：** 本文对 DeepSeek 只点到为止，完整一讲见 [`sys15-deepseek-kv-cache-compression`](../sys15-deepseek-kv-cache-compression)——把 MLA / DSA / CSA / HCA / CSA2 拆成「条目 × 读取 × 序列 × 层与精度」四个可相乘的压缩轴，并算清 1M 上下文的显存账。

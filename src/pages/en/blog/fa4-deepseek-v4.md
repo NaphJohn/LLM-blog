@@ -86,3 +86,7 @@ Stringing the four posts together:
 - **The inference-cost curve keeps dropping**: KV and per-token compute compressed to 1/10–1/20, directly benefiting **on-device / onboard real-time models** and **long-horizon Agents** — the cost inflection for embodied AI is closer.
 - **Capability commoditization accelerates**: all three open-weight (MIT/Apache); "frontier model capability" is no longer the moat — the **moat shifts to data, engineering, ecosystem, and scenario**.
 - **Training cost-down (Muon / FP4 / OPD)** means small teams can also train strong models, benefiting **domestic compute and vertical-model** ecosystems.
+
+---
+
+**Follow-up:** this post covers V4 CSA + HCA from the architecture side. The systems-side account of exactly how much KV cache was compressed, and how the four generations multiply, is in [`sys15-deepseek-kv-cache-compression`](/blog/sys15-deepseek-kv-cache-compression), from MLA through DSA and CSA/HCA to V4.1 CSA2, with the 83.9 to 9.62 GiB accounting at 1M context and a calibration table.
