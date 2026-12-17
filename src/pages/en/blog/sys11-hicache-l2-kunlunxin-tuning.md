@@ -15,6 +15,54 @@ layout: ../../../layouts/BlogPost.astro
 
 HiCache extends prefix KV from HBM (L1) to Host DRAM (L2) and then to external storage (L3), trading a slower but far larger store for prefix reuse. But on Kunlunxin this mechanism defaults to a net loss — whenever the extra cross-tier transfer overhead outweighs the compute saved by hits, the whole thing slows down. Building on the NUMA x PCIe x NIC topology from sys1, this post breaks down the full path of tuning L2 from working to fast on P800/P900.
 
+<div class="fig">
+<svg viewBox="0 0 680 440" width="100%" font-size="13" font-weight="400" role="img" aria-label="sys11 core knowledge map">
+<title>HiCache L2 tuning: core knowledge map</title>
+<text x="340" y="28" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#1a1a1a">HiCache L2 Tuning: Core Knowledge Map</text>
+<text x="340" y="50" text-anchor="middle" dominant-baseline="central" fill="#374151">one main thread · three tiers · four tuning steps · three deep attributions</text>
+<rect x="40" y="68" width="600" height="54" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="340" y="88" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">Net gain = compute saved by higher hit rate − extra cross-tier transfer cost</text>
+<text x="340" y="108" text-anchor="middle" dominant-baseline="central" fill="#444441">Every fix targets one of two terms: lift hit rate, or cut transfer cost; the default on Kunlunxin is a net loss</text>
+<text x="40" y="138" text-anchor="start" dominant-baseline="central" font-weight="500" fill="#2C2C2A">Tiered foundation</text>
+<rect x="40" y="150" width="180" height="52" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+<text x="130" y="168" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#26215C">L1 · XPU HBM</text>
+<text x="130" y="188" text-anchor="middle" dominant-baseline="central" fill="#3C3489">10 GB class · direct hit</text>
+<rect x="250" y="150" width="180" height="52" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="340" y="168" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">L2 · Host DRAM</text>
+<text x="340" y="188" text-anchor="middle" dominant-baseline="central" fill="#085041">100 GB–TB · PCIe D2H/H2D</text>
+<rect x="460" y="150" width="180" height="52" rx="10" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+<text x="550" y="168" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#042C53">L3 · external store</text>
+<text x="550" y="188" text-anchor="middle" dominant-baseline="central" fill="#0C447C">TB–PB · via L2</text>
+<text x="340" y="216" text-anchor="middle" dominant-baseline="central" fill="#444441">Radix tree indexes only; KV data lives per tier — evict down, load up</text>
+<text x="40" y="238" text-anchor="start" dominant-baseline="central" font-weight="500" fill="#2C2C2A">Four steps of L2 tuning</text>
+<rect x="40" y="250" width="150" height="102" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+<text x="115" y="268" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#26215C">1 Main route 2.1–2.3</text>
+<text x="115" y="290" text-anchor="middle" dominant-baseline="central" fill="#3C3489">layer_first layout</text>
+<text x="115" y="310" text-anchor="middle" dominant-baseline="central" fill="#3C3489">DMA 39936 to 78</text>
+<text x="115" y="330" text-anchor="middle" dominant-baseline="central" fill="#3C3489">bidirectional async</text>
+<rect x="200" y="250" width="150" height="102" rx="10" fill="#FBEAF0" stroke="#993556" stroke-width="0.5"/>
+<text x="275" y="268" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#72243E">2 Deep attribution 2.4</text>
+<text x="275" y="290" text-anchor="middle" dominant-baseline="central" fill="#993556">comm kernel +260ms</text>
+<text x="275" y="310" text-anchor="middle" dominant-baseline="central" fill="#993556">skew 110 to 1082ms</text>
+<text x="275" y="330" text-anchor="middle" dominant-baseline="central" fill="#993556">evict 0 to 48</text>
+<rect x="360" y="250" width="150" height="102" rx="10" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<text x="435" y="268" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#412402">3 Physical form 2.5–2.6</text>
+<text x="435" y="290" text-anchor="middle" dominant-baseline="central" fill="#854F0B">NUMA / THP / LIFO</text>
+<text x="435" y="310" text-anchor="middle" dominant-baseline="central" fill="#854F0B">PCIe IDO ordering</text>
+<text x="435" y="330" text-anchor="middle" dominant-baseline="central" fill="#854F0B">registered mem = cost</text>
+<rect x="520" y="250" width="150" height="102" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="595" y="268" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">4 Software 2.7–2.8</text>
+<text x="595" y="290" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">write fix + Ghost List</text>
+<text x="595" y="310" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">TP-shared Host KV</text>
+<text x="595" y="330" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">cap x8 / D2H /8</text>
+<rect x="40" y="366" width="600" height="68" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="340" y="386" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">End-to-end TTFT 28.83s to 18.45s to 14.47s</text>
+<text x="340" y="406" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">prefix hit rate 46.28% to 72%; 12.6pt comes from transfer-path work alone, no model compute changed</text>
+<text x="340" y="424" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">Takeaway: hit rate and transfer cost are both indispensable — this is the main thread of the post</text>
+</svg>
+<p class="cap">Fig 1: Core knowledge map — one net-gain thread, the L1/L2/L3 foundation, four L2 tuning steps and three deep attributions, converging on TTFT and hit rate.</p>
+</div>
+
 ## 1. Why tiered prefix caching is needed
 
 ### 1.1 The problem: L1 capacity vs prefix reuse
@@ -58,7 +106,7 @@ HiCache splits the prefix index from the KV data location: the Radix tree only a
 <text x="340" y="370" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">net benefit = compute saved by hit-rate − cross-tier transfer</text>
 <text x="340" y="392" text-anchor="middle" dominant-baseline="central" fill="#444441">hit-rate up and transfer cost down together decide the sign</text>
 </svg>
-<p class="cap">Fig 1: L1/L2/L3. When a node is evicted from L1, its KV can sink to L2 instead of being dropped; on the next prefix hit it loads back to L1. L3 is the next-level backstop for L2 and can be shared across instances.</p>
+<p class="cap">Fig 2: L1/L2/L3. When a node is evicted from L1, its KV can sink to L2 instead of being dropped; on the next prefix hit it loads back to L1. L3 is the next-level backstop for L2 and can be shared across instances.</p>
 </div>
 
 After HiCache, the Radix tree is unchanged: a token sequence still maps to one node, prefix match / refcount / eviction logic stay the same. Only where the node's KV lives changes. That defines a metric running through this whole post:
@@ -124,7 +172,7 @@ Switching to `layer_first` (dims `(layer, size, 1, kv_dim)`), same-layer pages b
 <rect x="120" y="356" width="440" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="373" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">both sides same layout → no transpose → net benefit turns positive (cold 10.7s → 7.9s)</text>
 </svg>
-<p class="cap">Fig 2: Layout choice decides the DMA segment count. layer_first makes host and device layouts identical, so no transpose is needed inside the operator; segments drop from page_num×layer_num to layer_num.</p>
+<p class="cap">Fig 3: Layout choice decides the DMA segment count. layer_first makes host and device layouts identical, so no transpose is needed inside the operator; segments drop from page_num×layer_num to layer_num.</p>
 </div>
 
 The main route is set: **layer_first + bidirectional async**. With host layout switched to layer_first, the copy operators become same-layout `transfer_kv_per_layer_mla` (H2D per layer) / `transfer_kv_all_layer_mla` (D2H whole); cold-start first request drops from 10.74s to 7.91s.
@@ -242,7 +290,7 @@ Model compute barely changed (~1% delta); logical backup work was essentially th
 <text x="552" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">Improve space efficiency</text>
 <text x="552" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">TP shared Host KV</text>
 </svg>
-<p class="cap">Fig 3: Three trace attributions converge on three optimization threads — improve per-transfer cost (2.5/2.6), reduce transfer volume (2.7), improve space utilization (2.8).</p>
+<p class="cap">Fig 4: Three trace attributions converge on three optimization threads — improve per-transfer cost (2.5/2.6), reduce transfer volume (2.7), improve space utilization (2.8).</p>
 </div>
 
 ### 2.5 The physical form of Host memory
@@ -289,7 +337,7 @@ Forcing all NUMA nodes (e.g. H3C topology `1 1 3 3 5 5 7 7`, SGLang set to `0 1 
 <text x="340" y="334" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#4A1B0C">strict ordering: ID=A and ID=B block → D2H bandwidth down</text>
 <text x="340" y="352" text-anchor="middle" dominant-baseline="central" fill="#712B13">use IDO (ID-Based Ordering): different-source IDs no longer wait → bandwidth back</text>
 </svg>
-<p class="cap">Fig 4: Two XPUs share one Switch x16 uplink. Strict PCIe ordering blocks the two D2H writes against each other; switching to ID-Based Ordering (IDO) lets different-source-ID writes proceed independently and D2H bandwidth recovers.</p>
+<p class="cap">Fig 5: Two XPUs share one Switch x16 uplink. Strict PCIe ordering blocks the two D2H writes against each other; switching to ID-Based Ordering (IDO) lets different-source-ID writes proceed independently and D2H bandwidth recovers.</p>
 </div>
 
 The fix is to flip the PCIe RC communication policy to **ID-Based Ordering (IDO)** via a CPU register, so writes from different source IDs no longer wait for each other. Applies to NUMA one-to-one binding scenarios; after enabling, bandwidth recovers as expected.
@@ -319,7 +367,7 @@ Two fixes:
 <text x="60" y="344" text-anchor="start" dominant-baseline="central" fill="#27500A">MAP_SHARED buffer · only tp0 does D2H · all ranks read same indices</text>
 <text x="60" y="368" text-anchor="start" dominant-baseline="central" fill="#27500A">MLA/NSA replicated latent bit-identical → L2 effective cap ×8 · D2H traffic ÷8</text>
 </svg>
-<p class="cap">Fig 5: Three software optimizations. Write-policy semantic fix plus Ghost List cut useless writebacks; TP group shared Host KV merges N redundant copies into one, enlarging effective capacity and shrinking D2H traffic.</p>
+<p class="cap">Fig 6: Three software optimizations. Write-policy semantic fix plus Ghost List cut useless writebacks; TP group shared Host KV merges N redundant copies into one, enlarging effective capacity and shrinking D2H traffic.</p>
 </div>
 
 This policy is off by default — its benefit is conditional: whether TTFT saved by fewer D2H writes beats TTFT lost to lower hit rate depends on L2 capacity and the reuse-distance distribution. The tighter L2 is, the more filtering pays (it keeps one-shot prefixes out so limited L2 holds only proven-reusable high-value KV).
@@ -375,7 +423,7 @@ End-to-end test on GLM5 Workbuddy 24K–64K, prefix reuse rate 0.82, PD disagg, 
 <rect x="60" y="364" width="560" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="381" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">hit-rate 46% to 72% is the main gain; the 12.6pt from -23% to -36% is all transfer-path optimization</text>
 </svg>
-<p class="cap">Fig 6: End-to-end TTFT waterfall. From 28.83s down to 18.45s; with cache-aware + dp-aware routing, TTFT drops further to 14.47s.</p>
+<p class="cap">Fig 7: End-to-end TTFT waterfall. From 28.83s down to 18.45s; with cache-aware + dp-aware routing, TTFT drops further to 14.47s.</p>
 </div>
 
 Two key conclusions:

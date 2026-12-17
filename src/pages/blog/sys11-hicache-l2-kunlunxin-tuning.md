@@ -15,6 +15,54 @@ layout: ../../layouts/BlogPost.astro
 
 HiCache 把前缀 KV 从显存（L1）扩展到 Host DRAM（L2）、再到外部存储（L3），本质是用一层更慢但大得多的存储换前缀复用率。但昆仑芯上这套机制默认是「负收益」——只要跨层搬运的额外开销盖过命中省下的计算，整体就变慢。本文沿着 sys1 的 NUMA × PCIe × NIC 拓扑，把 L2 在 P800/P900 上从「能跑」调到「跑得快」的全过程拆开。
 
+<div class="fig">
+<svg viewBox="0 0 680 440" width="100%" font-size="13" font-weight="400" role="img" aria-label="sys11 核心知识点总览">
+<title>HiCache L2 调优：核心知识点总览</title>
+<text x="340" y="28" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#1a1a1a">HiCache L2 调优：核心知识点总览</text>
+<text x="340" y="50" text-anchor="middle" dominant-baseline="central" fill="#374151">一条主线 · 三层存储 · 四步调优 · 三项深度归因</text>
+<rect x="40" y="68" width="600" height="54" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="340" y="88" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">净收益 = 命中率提升省下的计算 − 跨层搬运额外开销</text>
+<text x="340" y="108" text-anchor="middle" dominant-baseline="central" fill="#444441">所有优化都落在两项上：抬命中率，或压搬运代价；默认配置在昆仑芯上是负收益</text>
+<text x="40" y="140" text-anchor="start" dominant-baseline="central" font-weight="500" fill="#2C2C2A">分层底座</text>
+<rect x="40" y="152" width="180" height="52" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+<text x="130" y="170" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#26215C">L1 · XPU HBM</text>
+<text x="130" y="190" text-anchor="middle" dominant-baseline="central" fill="#3C3489">10 GB 级 · 直接命中</text>
+<rect x="250" y="152" width="180" height="52" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="340" y="170" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">L2 · Host DRAM</text>
+<text x="340" y="190" text-anchor="middle" dominant-baseline="central" fill="#085041">100 GB–TB · PCIe D2H/H2D</text>
+<rect x="460" y="152" width="180" height="52" rx="10" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+<text x="550" y="168" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#042C53">L3 · 外部存储</text>
+<text x="550" y="188" text-anchor="middle" dominant-baseline="central" fill="#0C447C">TB–PB · 经 L2 中转</text>
+<text x="340" y="220" text-anchor="middle" dominant-baseline="central" fill="#444441">Radix 树只管索引，KV 数据按层存放；淘汰下沉、命中加载</text>
+<text x="40" y="244" text-anchor="start" dominant-baseline="central" font-weight="500" fill="#2C2C2A">L2 调优四步</text>
+<rect x="40" y="250" width="150" height="102" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+<text x="115" y="268" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#26215C">① 主路线 2.1–2.3</text>
+<text x="115" y="290" text-anchor="middle" dominant-baseline="central" fill="#3C3489">layer_first 布局</text>
+<text x="115" y="310" text-anchor="middle" dominant-baseline="central" fill="#3C3489">DMA 段数 39936→78</text>
+<text x="115" y="330" text-anchor="middle" dominant-baseline="central" fill="#3C3489">双向异步搬运</text>
+<rect x="200" y="250" width="150" height="102" rx="10" fill="#FBEAF0" stroke="#993556" stroke-width="0.5"/>
+<text x="275" y="268" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#72243E">② 深度归因 2.4</text>
+<text x="275" y="290" text-anchor="middle" dominant-baseline="central" fill="#993556">通信算子 +260ms</text>
+<text x="275" y="310" text-anchor="middle" dominant-baseline="central" fill="#993556">跨 Rank 110→1082ms</text>
+<text x="275" y="330" text-anchor="middle" dominant-baseline="central" fill="#993556">连续请求 evict 0→48</text>
+<rect x="360" y="250" width="150" height="102" rx="10" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<text x="435" y="268" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#412402">③ 物理形态 2.5–2.6</text>
+<text x="435" y="290" text-anchor="middle" dominant-baseline="central" fill="#854F0B">NUMA / THP / LIFO</text>
+<text x="435" y="310" text-anchor="middle" dominant-baseline="central" fill="#854F0B">PCIe IDO 保序</text>
+<text x="435" y="330" text-anchor="middle" dominant-baseline="central" fill="#854F0B">注册内存=成本</text>
+<rect x="520" y="250" width="150" height="102" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="595" y="268" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">④ 软件策略 2.7–2.8</text>
+<text x="595" y="290" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">写入修复 + Ghost</text>
+<text x="595" y="310" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">TP 组共享 Host KV</text>
+<text x="595" y="330" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">容量×8 / D2H÷8</text>
+<rect x="40" y="366" width="600" height="68" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="340" y="386" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">端到端 TTFT 28.83s → 18.45s → 14.47s</text>
+<text x="340" y="406" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">前缀命中率 46.28% → 72%；其中 12.6pt 来自纯传输路径优化，未改模型计算</text>
+<text x="340" y="424" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">结论：命中率与传输代价两条线缺一不可，这就是全文主线</text>
+</svg>
+<p class="cap">图 1：全文核心知识点总览——一条净收益主线、L1/L2/L3 分层底座、四步 L2 调优与三项深度归因，最终落到 TTFT 与命中率两项结果。</p>
+</div>
+
 ## 1. 为什么需要分层前缀缓存
 
 ### 1.1 问题：L1 容量与前缀复用之间的矛盾
@@ -58,7 +106,7 @@ HiCache 的核心思路是把「前缀的索引结构」和「KV 数据的存放
 <text x="340" y="370" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">净收益 = 命中率提升省下的计算 − 跨层搬运额外开销</text>
 <text x="340" y="392" text-anchor="middle" dominant-baseline="central" fill="#444441">命中率↑ 与 传输代价↓ 两条主线共同决定收益正负</text>
 </svg>
-<p class="cap">图 1：L1/L2/L3 三层。一个节点被 L1 淘汰时，KV 可下沉到 L2 而非丢弃；下次前缀命中再从 L2 加载回 L1。L3 是 L2 的下一级兜底，且可让多实例共享同一份缓存。</p>
+<p class="cap">图 2：L1/L2/L3 三层。一个节点被 L1 淘汰时，KV 可下沉到 L2 而非丢弃；下次前缀命中再从 L2 加载回 L1。L3 是 L2 的下一级兜底，且可让多实例共享同一份缓存。</p>
 </div>
 
 引入 HiCache 后，Radix 树本身不用改：token 序列仍对应树上一个确定节点，前缀匹配、引用计数、淘汰逻辑完全不变。变的只是节点上那份 KV 数据存在哪一层。这就决定了一个贯穿全文的评价标准：
@@ -124,7 +172,7 @@ HiCache L2 的 KV 布局主要有三种：`layer_first`、`page_first`、`page_f
 <rect x="120" y="356" width="440" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="373" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">两端布局一致 → 无需维度交换 → 净收益转正 (冷启 10.7s → 7.9s)</text>
 </svg>
-<p class="cap">图 2：布局选择直接决定 DMA 提交段数。layer_first 让 host 与 device 两侧布局一致，算子内部不再做维度交换，段数从 page_num×layer_num 降到 layer_num。</p>
+<p class="cap">图 3：布局选择直接决定 DMA 提交段数。layer_first 让 host 与 device 两侧布局一致，算子内部不再做维度交换，段数从 page_num×layer_num 降到 layer_num。</p>
 </div>
 
 主路线由此定型：**layer_first + 双向异步**。Host 布局换成 layer_first 后，搬运算子换成同布局的 `transfer_kv_per_layer_mla`（H2D 逐层）/ `transfer_kv_all_layer_mla`（D2H 整体），冷启动首条请求从 10.74s 降到 7.91s。
@@ -247,7 +295,7 @@ process_batch_result_disagg_prefill
 <text x="552" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">提升空间利用效率</text>
 <text x="552" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">TP 组共享 Host KV</text>
 </svg>
-<p class="cap">图 3：三块 Trace 归因收束成三条优化主线——改善单次传输代价（2.5/2.6）、减少传输总量（2.7）、提升空间利用效率（2.8）。</p>
+<p class="cap">图 4：三块 Trace 归因收束成三条优化主线——改善单次传输代价（2.5/2.6）、减少传输总量（2.7）、提升空间利用效率（2.8）。</p>
 </div>
 
 ### 2.5 Host 内存的物理形态
@@ -294,7 +342,7 @@ process_batch_result_disagg_prefill
 <text x="340" y="334" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#4A1B0C">严格保序: ID=A 与 ID=B 互相阻塞 → D2H 带宽↓</text>
 <text x="340" y="352" text-anchor="middle" dominant-baseline="central" fill="#712B13">改 IDO (ID-Based Ordering): 不同来源 ID 不再互等 → 带宽恢复</text>
 </svg>
-<p class="cap">图 4：两颗 XPU 共享同一 Switch 的 x16 上行。严格 PCIe 保序让两路 D2H 写事务互相阻塞；改为 ID-Based Ordering (IDO) 后，不同来源 ID 的写事务不再互相等待，D2H 带宽回升符合预期。</p>
+<p class="cap">图 5：两颗 XPU 共享同一 Switch 的 x16 上行。严格 PCIe 保序让两路 D2H 写事务互相阻塞；改为 ID-Based Ordering (IDO) 后，不同来源 ID 的写事务不再互相等待，D2H 带宽回升符合预期。</p>
 </div>
 
 解法是修改 CPU 寄存器，把 PCIe RC 端的通信策略调整为**基于 ID 的保序（IDO）**，让不同来源 ID 的写事务不再互相等待。适用于需要 NUMA 一对一绑定的场景，开启后性能回升符合预期。
@@ -324,7 +372,7 @@ L1 → L2 的写入策略默认有 `write_back` / `write_through` / `write_throu
 <text x="60" y="344" text-anchor="start" dominant-baseline="central" fill="#27500A">MAP_SHARED buffer · 仅 tp0 执行 D2H · 所有 rank 同 indices 读取</text>
 <text x="60" y="368" text-anchor="start" dominant-baseline="central" fill="#27500A">MLA/NSA replicated latent 逐 bit 相同 → L2 有效容量 ×8 · D2H 流量 ÷8</text>
 </svg>
-<p class="cap">图 5：三项软件优化。写入策略语义修复 + Ghost List 减少无效写回；TP 组共享 Host KV 把多份冗余合并成一份，放大有效容量并削减 D2H 流量。</p>
+<p class="cap">图 6：三项软件优化。写入策略语义修复 + Ghost List 减少无效写回；TP 组共享 Host KV 把多份冗余合并成一份，放大有效容量并削减 D2H 流量。</p>
 </div>
 
 该策略默认关闭——收益是有条件的：节省的 D2H 带来的 TTFT 下降 与 命中率下降带来的 TTFT 上升 谁占优，取决于 L2 容量与数据集复用距离分布。L2 越紧张，过滤越有价值（挡住一次性前缀，让有限 L2 装「已被证明会复用」的高价值 KV）。
@@ -380,7 +428,7 @@ GLM5 Workbuddy 24K–64K、前缀理论复用率 0.82、PD 分离、并发 10 �
 <rect x="60" y="364" width="560" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="381" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">命中率 46%→72% 是主体收益；-23%→-36% 的 12.6pt 全来自传输路径优化</text>
 </svg>
-<p class="cap">图 6：端到端 TTFT 瀑布。从 28.83s 降到 18.45s；再叠加 cache-aware + dp-aware 路由，TTFT 进一步降到 14.47s。</p>
+<p class="cap">图 7：端到端 TTFT 瀑布。从 28.83s 降到 18.45s；再叠加 cache-aware + dp-aware 路由，TTFT 进一步降到 14.47s。</p>
 </div>
 
 两点关键结论：
