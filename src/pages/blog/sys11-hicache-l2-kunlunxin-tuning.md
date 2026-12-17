@@ -1,6 +1,6 @@
 ---
 title: 推理系统基础设施手记（十一）：SGLang HiCache L2 在昆仑芯 P800/P900 上的适配与调优实战
-description: 把 SGLang HiCache 的 L2（Host DRAM 前缀缓存）真正跑快：从分层架构与净收益公式出发，落到昆仑芯 P800/P900 上的布局选择（page_first_direct → layer_first）、DMA 段数、异步搬运、NUMA 亲和、透明大页、PCIe IDO 保序、写入策略语义修复与 Ghost List、TP 组共享 Host KV，最后给出端到端 TTFT 从 28.83s 降到 18.45s（叠加 cache-aware + dp-aware 路由降到 14.47s）的实测收益。
+description: 把 SGLang HiCache 的 L2（Host DRAM 前缀缓存）真正跑快：从分层架构与净收益公式出发，落到昆仑芯 P800/P900 上的布局选择（page_first_direct → layer_first）、DMA 段数、异步搬运、NUMA 亲和、透明大页、PCIe IDO 保序、写入策略语义修复与 Ghost List、TP 组共享 Host KV，并补入通信算子劣化、跨 Rank 到达偏差、连续请求退化三块深度 Trace 归因，最后给出端到端 TTFT 从 28.83s 降到 18.45s（叠加 cache-aware + dp-aware 路由降到 14.47s）的实测收益。
 pubDate: 2026-09-15
 series: 推理系统基础设施手记
 lang: zh
@@ -139,7 +139,118 @@ HiCache L2 的 KV 布局主要有三种：`layer_first`、`page_first`、`page_f
 
 异步化把提交挪出主线程，但一次写回要搬运的数据量并没有减少。问题出在 DMA 提交次数上（见 2.1）。换成 layer_first 后段数下降约两个数量级，单层传输才能跑到接近顺序带宽。这一步是让 L2 主路线从「负收益」翻正的关键。
 
-### 2.4 Host 内存的物理形态
+### 2.4 主路线定型后：新一轮性能归因
+
+布局定型为 layer_first + 双向异步后，做了一轮分阶段场景测试：3 条互不相同的 16K 请求预热 → 1 条 32K 目标请求建立缓存 → 10 条互不相同的 32K 请求驱逐 GPU KV Pool → 重放目标请求。这样把 D2H（flush 阶段）与 H2D（replay 阶段）分开，可以分别归因。
+
+| 阶段 | 开启 HiCache | 关闭 HiCache |
+|---|---|---|
+| 首次 32K 目标请求 TTFT | 6.04s | 5.67s |
+| 10 条 32K 不同请求 TTFT 平均 | 10.55s | 7.72s |
+| 10 条 32K 不同请求 TTFT 范围 | 8.74–13.18s | 7.56–7.94s |
+| 最后 replay 目标请求 32K TTFT | **2.16s** | 5.15s |
+
+重放请求从 L2 加载已经是明确的正收益（2.16s vs 5.15s）。问题集中在 L1 → L2 的写回场景：耗时退化且抖动极大。下面三块 Trace 归因解释「一个纯 Host 内存写回，为什么会让 GPU 上的集合通信变慢、并放大到全局」。
+
+#### 2.4.1 通信算子劣化：kernel 数量没变，变慢的是已有 kernel
+
+对同一个 Prefill 的相同迭代抓开/关 HiCache 两份 trace，按 run_batch span → nn.Module 逐层 breakdown → kernel 级聚合三层对齐：`run_batch` 1499ms vs 1246ms，慢约 **252ms**。反直觉的是，两份 trace 的 GPU kernel 数量完全相同（14483 个），Module 结构完全一致——HiCache 没有在模型执行路径里引入任何新 kernel，包括没有额外的 D2H Memcpy Kernel。252ms 全部来自**已有 kernel 变慢**。
+
+逐层对比（每层平均，HiCache − 无 HiCache）：
+
+- Dense 层：compute +19μs（噪声）、comm **+2022μs**、mem +3μs；
+- MoE 层：compute −4μs（噪声）、comm **+3266μs**、mem +0.2μs。
+
+compute 和 mem 几乎没变，增量 100% 落在通信。按 3 个 Dense + 76 个 MoE 累加约 251ms，与 run_batch 的 252ms 完全吻合。kernel 级证据（count 均未变化）：
+
+| Kernel | 无 HiCache | 开 HiCache | 增量 |
+|---|---|---|---|
+| `kl3_all_gather_ibgda` | 239.7ms | 403.4ms | +163.7ms（+68%） |
+| `kl3_notify_dispatch_kernel` | 36.6ms | 76.2ms | +39.6ms（+108%） |
+| `kl3_cache_notify_kernel` | 69.2ms | 101.6ms | +32.3ms（+47%） |
+| `kl3_internode_dispatch_kernel` | 36.9ms | 60.9ms | +24.0ms（+65%） |
+
+增量前几名全是集合通信 kernel（ibgda = InfiniBand GPUDirect Async，dispatch/notify = EP MoE all-to-all），合计约 260ms，几乎就是全部差异；所有计算 kernel 的增量都在噪声级别。
+
+**根因是注册内存与 RDMA 资源竞争**：HiCache 申请了一大块 pinned/registered 的 Host KV pool，它与 IBGDA all_gather 所用的 RDMA 资源（注册内存区、NIC 队列、GDR/BAR 空间）存在竞争。改变注册内存大小并叠加 NUMA 绑定后可以验证：
+
+| 是否开启 HiCache | NUMA 绑定 | HiCache Size | 10 条 32K 平均 | 对比 |
+|---|---|---|---|---|
+| 否 | 不绑定 | — | 7.89s | Base |
+| 否 | `0,0,3,3,4,4,5,5` | — | 7.54s | −4.4% |
+| 是 | 不绑定 | 80GB | 9.52s | +20.6% |
+| 是 | 不绑定 | 40GB | 8.80s | +11.5% |
+| 是 | 不绑定 | 15GB | 8.59s | +8.8% |
+| 是 | `0,0,3,3,4,4,5,5` | 40GB | 7.72s | −2.1% |
+| 是 | `0,1,2,3,4,7,5,6` | 40GB | 7.95s | +0.7% |
+| 是 | `0,0,3,3,4,4,5,5` | 80GB | 7.60s | −3.7% |
+
+两条结论：**退化幅度与注册内存规模正相关**（80GB → 15GB，退化从 +20.6% 单调降到 +8.8%），而不是与实际传输数据量正相关；**把 Host KV pool 按 XPU 拓扑绑到本地 NUMA node 后退化基本消除**（+11.5% → −2.1%）。竞争的本质是远端内存访问与 RDMA 争抢同一条本地内存 / PCIe 路径——这直接指向后面对 Host 内存物理形态的优化（2.5）。
+
+#### 2.4.2 跨 Rank 到达偏差被集合通信放大
+
+更隐蔽的一条：Trace 中记录的 all_reduce/all_gather 耗时，不只包含实际通信时间，还包含**等待其他 Rank 进入 collective 的时间**。当各 Rank 进入 collective 的时间点差异变大，就表现为通信算子耗时上升——这是 2.4.1 现象的另一半原因。
+
+HiCache 流程中有三个跨 Rank 同步点：
+
+1. **Host 页分配结果同步**：每个 Rank 分配 Host KV 页后 all_reduce(MIN) 汇总。只要一个 Rank 分配失败，所有 Rank 一起回滚、淘汰后重试。
+2. **异步 backup 进度同步**：backup 完成后写 ack，主线程通过 all_reduce(MIN) 对齐各 Rank 已完成的 ack 数，再统一弹出并更新 Radix 树引用计数。
+3. **调度状态同步**：all_reduce 同步未完成请求数，all_gather 收集 batch 元数据（含 HiCache 命中长度），broadcast 分发新请求。
+
+任何让某个 Rank 的 cache 收尾变慢的因素，都会通过这三个同步点传导成全局延迟。实测压力状态下 Rank 到达偏差从约 **110ms 恶化到约 1082ms**——接近一个数量级。慢 Rank 的卡点：
+
+```text
+process_batch_result_disagg_prefill
+└─ cache_unfinished_req
+   ├─ HiRadixCache.insert / write_backup / Event.record
+   └─ HiRadixCache.match_prefix / aten::cat / cudaLaunchKernel
+```
+
+仍然是调度主线程上的算子提交阻塞，且与后台异步的 `transfer_kv_all_layer_mla` 高度时间重叠。注意已经开启了异步 Backup 并调整为 layer_first——**异步化并没有把跨 Rank 偏差消掉，它只解决了「谁来提交」**。剩下的代价来自 D2H 的次数和份数，这把优化方向从「让传输更快」推向「让传输更少」——也就是后面的写入策略过滤（2.7）和去 TP 冗余（2.8）。
+
+#### 2.4.3 连续请求下的性能退化
+
+在 80 条长度相同、内容不同的请求测试中，TTFT 从 7.4s 缓慢爬升到 8.4s。对比第 5 条与第 55 条：
+
+| 指标 | 第 5 条 | 第 55 条 |
+|---|---|---|
+| 7 次 run_batch 合计 | 约 7.82s | 约 7.90s |
+| 最后一次 run_batch 之后的尾部 | 约 0.64–0.69s | **约 4.10–4.87s** |
+| 每 Rank 逻辑 backup 数 / indices | 7 / 52,352 | 7 / 52,288 |
+| `HiRadixCache.evict_host` | 0 次 | **48 次** |
+| `cache_controller.write` | 56 次 | 104 次 |
+
+模型计算几乎没退化（合计仅差约 1%），backup 的逻辑工作量也基本相同。差异全部在最后一次 run_batch 结束后的收尾阶段，且 Kernel Launch 时间劣化百倍以上。变化的是 Host Cache 的状态：`write` 调用次数翻倍，说明第 55 条请求已进入驱逐阶段，驱逐路径上的分配与同步被放大。多卡场景下任意 Rank 的性能抖动都会放大成全局延迟。
+
+#### 2.4.4 小结：三条优化主线
+
+<div class="fig">
+<svg viewBox="0 0 680 340" width="100%" font-size="13" font-weight="400" role="img" aria-label="三块归因与三条优化主线">
+<title>三块归因与三条优化主线</title>
+<rect x="30" y="40" width="620" height="52" rx="10" fill="#FBEAF0" stroke="#993556" stroke-width="0.5"/>
+<text x="340" y="58" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#72243E">归因一 · 通信算子劣化 + 注册内存 / RDMA 竞争</text>
+<text x="340" y="78" text-anchor="middle" dominant-baseline="central" fill="#993556">kernel 数不变，集合通信 +260ms；退化幅度随注册内存规模单调变化</text>
+<rect x="30" y="102" width="620" height="52" rx="10" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<text x="340" y="120" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#412402">归因二 · 跨 Rank 到达偏差被集合通信放大</text>
+<text x="340" y="140" text-anchor="middle" dominant-baseline="central" fill="#854F0B">三个同步点传导慢 Rank；到达偏差 110ms → 1082ms</text>
+<rect x="30" y="164" width="620" height="52" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+<text x="340" y="182" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#26215C">归因三 · 连续请求下驱逐放大</text>
+<text x="340" y="202" text-anchor="middle" dominant-baseline="central" fill="#534AB7">evict_host 0 → 48 次，尾部 0.6s → 4.5s，Kernel Launch 劣化百倍</text>
+<text x="340" y="238" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">↓ 三条优化主线</text>
+<rect x="30" y="254" width="196" height="60" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="128" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">改善单次传输代价</text>
+<text x="128" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">内存物理形态 · PCIe 保序</text>
+<rect x="242" y="254" width="196" height="60" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="340" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">减少传输总量</text>
+<text x="340" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">写入策略过滤 · 去 TP 冗余</text>
+<rect x="454" y="254" width="196" height="60" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="552" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">提升空间利用效率</text>
+<text x="552" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">TP 组共享 Host KV</text>
+</svg>
+<p class="cap">图 3：三块 Trace 归因收束成三条优化主线——改善单次传输代价（2.5/2.6）、减少传输总量（2.7）、提升空间利用效率（2.8）。</p>
+</div>
+
+### 2.5 Host 内存的物理形态
 
 异步化解决了「谁来提交」，但剩下两类代价来自 Host 内存本身的物理形态：
 
@@ -149,7 +260,7 @@ HiCache L2 的 KV 布局主要有三种：`layer_first`、`page_first`、`page_f
 
 实测验证：注册内存规模本身就是成本——80GB → 15GB，退化从 +20.6% 单调降到 +8.8%；把 Host KV pool 按 XPU 拓扑绑到本地 NUMA 后，退化基本消除（+11.5% → -2.1%）。
 
-### 2.5 平台侧 PCIe 保序策略：IDO
+### 2.6 平台侧 PCIe 保序策略：IDO
 
 海光平台有个硬件约束：当前 128 条高速 PCIe lanes 中，每颗 CPU 的 64 条固定用于 CPU 互联，剩余 64 条只能划出 4 条 PCIe x16。如果每张 P800 独占一个 x16，主网卡就没 PCIe 资源可用——因此**两颗 XPU 共享一个 PCIe x16 的上行带宽**。这带来一个直接后果：若严格按 P800 NUMA 拓扑一对一绑定，整台机器的 L2 只能用一半内存（典型 1.5T 机器约 750GB，8 卡均分再扣组件占用，每卡最多约 75GB），成为容量瓶颈。
 
@@ -183,12 +294,12 @@ HiCache L2 的 KV 布局主要有三种：`layer_first`、`page_first`、`page_f
 <text x="340" y="334" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#4A1B0C">严格保序: ID=A 与 ID=B 互相阻塞 → D2H 带宽↓</text>
 <text x="340" y="352" text-anchor="middle" dominant-baseline="central" fill="#712B13">改 IDO (ID-Based Ordering): 不同来源 ID 不再互等 → 带宽恢复</text>
 </svg>
-<p class="cap">图 3：两颗 XPU 共享同一 Switch 的 x16 上行。严格 PCIe 保序让两路 D2H 写事务互相阻塞；改为 ID-Based Ordering (IDO) 后，不同来源 ID 的写事务不再互相等待，D2H 带宽回升符合预期。</p>
+<p class="cap">图 4：两颗 XPU 共享同一 Switch 的 x16 上行。严格 PCIe 保序让两路 D2H 写事务互相阻塞；改为 ID-Based Ordering (IDO) 后，不同来源 ID 的写事务不再互相等待，D2H 带宽回升符合预期。</p>
 </div>
 
 解法是修改 CPU 寄存器，把 PCIe RC 端的通信策略调整为**基于 ID 的保序（IDO）**，让不同来源 ID 的写事务不再互相等待。适用于需要 NUMA 一对一绑定的场景，开启后性能回升符合预期。
 
-### 2.6 写入策略语义修复 + Ghost List
+### 2.7 写入策略语义修复 + Ghost List
 
 L1 → L2 的写入策略默认有 `write_back` / `write_through` / `write_through_selective`（仅当 L1 命中次数 ≥ 2 才 backup，过滤一次性前缀）。但在 PD 分离的 Prefill 实例上，同一请求会插入 Radix 树两次（`cache_unfinished_req` 一次、`cache_finished_req` 一次），单个请求就把 `hit_count` 增长到 2，于是 `write_through_selective` 静默退化成 `write_through`，过滤效果完全消失——这是个语义非预期问题。
 
@@ -213,12 +324,12 @@ L1 → L2 的写入策略默认有 `write_back` / `write_through` / `write_throu
 <text x="60" y="344" text-anchor="start" dominant-baseline="central" fill="#27500A">MAP_SHARED buffer · 仅 tp0 执行 D2H · 所有 rank 同 indices 读取</text>
 <text x="60" y="368" text-anchor="start" dominant-baseline="central" fill="#27500A">MLA/NSA replicated latent 逐 bit 相同 → L2 有效容量 ×8 · D2H 流量 ÷8</text>
 </svg>
-<p class="cap">图 4：三项软件优化。写入策略语义修复 + Ghost List 减少无效写回；TP 组共享 Host KV 把多份冗余合并成一份，放大有效容量并削减 D2H 流量。</p>
+<p class="cap">图 5：三项软件优化。写入策略语义修复 + Ghost List 减少无效写回；TP 组共享 Host KV 把多份冗余合并成一份，放大有效容量并削减 D2H 流量。</p>
 </div>
 
 该策略默认关闭——收益是有条件的：节省的 D2H 带来的 TTFT 下降 与 命中率下降带来的 TTFT 上升 谁占优，取决于 L2 容量与数据集复用距离分布。L2 越紧张，过滤越有价值（挡住一次性前缀，让有限 L2 装「已被证明会复用」的高价值 KV）。
 
-### 2.7 TP 组共享 Host KV
+### 2.8 TP 组共享 Host KV
 
 这是单项收益最大的一条。对 MLA/NSA 架构，Host 侧 KV 是一个 replicated latent，每个 TP rank 持有逐 bit 相同的同一份数据（即使开 dp attention，TP≠1 时仍有冗余）。于是 TP=8 意味着：8 份完全相同的 Host 内存副本（L2 有效容量只有名义值 1/8）+ 8 倍 D2H 流量（而 PCIe 带宽、IOMMU/TLB 预算、kernel launch 配额都是按设备或主机共享的）。
 
@@ -269,7 +380,7 @@ GLM5 Workbuddy 24K–64K、前缀理论复用率 0.82、PD 分离、并发 10 �
 <rect x="60" y="364" width="560" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="381" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">命中率 46%→72% 是主体收益；-23%→-36% 的 12.6pt 全来自传输路径优化</text>
 </svg>
-<p class="cap">图 5：端到端 TTFT 瀑布。从 28.83s 降到 18.45s；再叠加 cache-aware + dp-aware 路由，TTFT 进一步降到 14.47s。</p>
+<p class="cap">图 6：端到端 TTFT 瀑布。从 28.83s 降到 18.45s；再叠加 cache-aware + dp-aware 路由，TTFT 进一步降到 14.47s。</p>
 </div>
 
 两点关键结论：

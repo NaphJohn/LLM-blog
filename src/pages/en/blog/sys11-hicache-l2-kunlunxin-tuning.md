@@ -1,6 +1,6 @@
 ---
 title: "Tuning SGLang HiCache L2 on Kunlunxin P800/P900: Layout, DMA, NUMA and TP-Shared KV"
-description: "Take SGLang HiCache L2 (Host DRAM prefix cache) from merely working to fast on Kunlunxin P800/P900: from the tiered architecture and net-benefit formula, down to layout choice (page_first_direct to layer_first), DMA segment count, async transfer, NUMA affinity, transparent huge pages, PCIe IDO ordering, write-policy semantic fix and Ghost List, and TP group shared Host KV; ending with measured end-to-end TTFT dropping from 28.83s to 18.45s (and to 14.47s with cache-aware plus dp-aware routing)."
+description: "Take SGLang HiCache L2 (Host DRAM prefix cache) from merely working to fast on Kunlunxin P800/P900: from the tiered architecture and net-benefit formula, down to layout choice (page_first_direct to layer_first), DMA segment count, async transfer, NUMA affinity, transparent huge pages, PCIe IDO ordering, write-policy semantic fix and Ghost List, and TP group shared Host KV; adding three deep Trace attributions on communication-kernel degradation, cross-rank arrival skew and degradation under consecutive requests; ending with measured end-to-end TTFT dropping from 28.83s to 18.45s (and to 14.47s with cache-aware plus dp-aware routing)."
 pubDate: 2026-09-15
 series: Inference Systems Infrastructure Notes
 lang: en
@@ -139,7 +139,113 @@ The fix: give D2H and H2D each a daemon thread consuming a queue. `start_writing
 
 Async moves submission off the main thread, but the amount of data moved per writeback does not shrink. The cost is in the DMA submission count (see 2.1). Switching to layer_first cuts segments by ~two orders of magnitude, so single-layer transfer can approach sequential bandwidth. This is what flips the L2 main route from net loss to net gain.
 
-### 2.4 The physical form of Host memory
+### 2.4 New performance attribution after the main route settled
+
+Once the main route settled on layer_first plus bidirectional async, we ran a staged scenario test: 3 distinct 16K requests to warm up → 1 32K target request to establish the cache → 10 distinct 32K requests to evict the GPU KV pool → replay the target request. This separates D2H (flush phase) from H2D (replay phase) for separate attribution.
+
+| Stage | HiCache on | HiCache off |
+|---|---|---|
+| First 32K target request TTFT | 6.04s | 5.67s |
+| 10 distinct 32K requests, average TTFT | 10.55s | 7.72s |
+| 10 distinct 32K requests, TTFT range | 8.74–13.18s | 7.56–7.94s |
+| Final replayed target 32K TTFT | **2.16s** | 5.15s |
+
+Replaying from L2 is a clear win (2.16s vs 5.15s). The problem is concentrated in the L1 → L2 writeback path: higher latency and huge variance. The three Trace attributions below explain "why does a pure Host-memory writeback slow down GPU collective communication and amplify globally".
+
+#### 2.4.1 Communication operator degradation: kernel count unchanged, existing kernels slower
+
+For the same Prefill iteration we captured two traces, with and without HiCache, aligned across run_batch span → per-nn.Module breakdown → kernel-level aggregation: `run_batch` 1499ms vs 1246ms, about **252ms** slower. Counterintuitively, the GPU kernel count was identical (14483) and the module structure unchanged — the slowdown came from existing kernels getting slower.
+
+Nested evidence by layer type: compute and mem were essentially unchanged; the increment was 100% in communication. Summing 3 Dense + 76 MoE layers gives ~251ms, matching the 252ms `run_batch` delta. Kernel-level evidence (counts unchanged):
+
+| Kernel | No HiCache | With HiCache | Delta |
+|---|---|---|---|
+| `kl3_all_gather_ibgda` | 239.7ms | 403.4ms | +163.7ms (+68%) |
+| `kl3_notify_dispatch_kernel` | 36.6ms | 76.2ms | +39.6ms (+108%) |
+| `kl3_cache_notify_kernel` | 69.2ms | 101.6ms | +32.3ms (+47%) |
+| `kl3_internode_dispatch_kernel` | 36.9ms | 60.9ms | +24.0ms (+65%) |
+
+The top deltas are all collective communication kernels (ibgda = InfiniBand GPUDirect Async; dispatch/notify = EP MoE all-to-all), summing to ~260ms — essentially the whole difference. All compute-kernel deltas are at noise level.
+
+**Root cause is registered-memory and RDMA resource contention**: HiCache allocates a large pinned/registered Host KV pool, competing with IBGDA all_gather for RDMA resources (registered memory regions, NIC queues, GDR/BAR space). Varying registered memory size and NUMA binding confirms it:
+
+| HiCache | NUMA binding | HiCache size | 10x 32K avg | vs Base |
+|---|---|---|---|---|
+| Off | none | — | 7.89s | Base |
+| Off | `0,0,3,3,4,4,5,5` | — | 7.54s | −4.4% |
+| On | none | 80GB | 9.52s | +20.6% |
+| On | none | 40GB | 8.80s | +11.5% |
+| On | none | 15GB | 8.59s | +8.8% |
+| On | `0,0,3,3,4,4,5,5` | 40GB | 7.72s | −2.1% |
+| On | `0,1,2,3,4,7,5,6` | 40GB | 7.95s | +0.7% |
+| On | `0,0,3,3,4,4,5,5` | 80GB | 7.60s | −3.7% |
+
+Two conclusions: **degradation scales with registered memory size** (80GB → 15GB, +20.6% → +8.8% monotonically), not with actual transfer volume; and **binding the Host KV pool to the local NUMA node per XPU topology removes most degradation** (+11.5% → −2.1%). The contention is essentially remote memory access and RDMA fighting over the same local memory / PCIe path — pointing directly at the Host memory physical-form work in 2.5.
+
+#### 2.4.2 Cross-rank arrival skew amplified by collective communication
+
+A subtler one: the all_reduce/all_gather times in the trace include not just actual communication but also **waiting for other ranks to enter the collective**. As the spread of entry times grows, it shows up as higher communication-operator time — the other half of the 2.4.1 phenomenon.
+
+Three cross-rank sync points in HiCache:
+
+1. **Host page allocation sync**: each rank allocates Host KV pages, then all_reduce(MIN). One rank failing allocation rolls all ranks back, evicts, and retries.
+2. **Async backup progress sync**: backup writes ack; the main thread all_reduce(MIN)s the completed ack counts across ranks, then pops and updates Radix refcounts uniformly.
+3. **Scheduler state sync**: all_reduce syncs outstanding request count, all_gather collects batch metadata (including HiCache hit length), broadcast distributes new requests.
+
+Anything that slows one rank's cache finalization propagates globally through these sync points. Under measured pressure, rank arrival skew grew from ~**110ms to ~1082ms** — nearly an order of magnitude. The slow-rank hotspot:
+
+```text
+process_batch_result_disagg_prefill
+└─ cache_unfinished_req
+   ├─ HiRadixCache.insert / write_backup / Event.record
+   └─ HiRadixCache.match_prefix / aten::cat / cudaLaunchKernel
+```
+
+Still scheduler-thread operator submission blocking, heavily overlapping the background `transfer_kv_all_layer_mla`. Note async backup was already on and layout already layer_first — **async did not remove cross-rank skew; it only fixed who submits**. The remaining cost is the count and multiplicity of D2H, pushing the direction from "make transfer faster" to "make transfer less" — the write-policy filtering in 2.7 and TP deduplication in 2.8.
+
+#### 2.4.3 Degradation under consecutive requests
+
+In an 80-request test (same length, different content), TTFT crept from 7.4s to 8.4s. Comparing request 5 vs request 55:
+
+| Metric | Request 5 | Request 55 |
+|---|---|---|
+| 7 run_batch total | ~7.82s | ~7.90s |
+| Tail after last run_batch | ~0.64–0.69s | **~4.10–4.87s** |
+| Per-rank logical backup count / indices | 7 / 52,352 | 7 / 52,288 |
+| `HiRadixCache.evict_host` | 0 | **48** |
+| `cache_controller.write` | 56 | 104 |
+
+Model compute barely changed (~1% delta); logical backup work was essentially the same. The entire difference was in the tail after the last run_batch, with Kernel Launch time degrading over 100x. What changed was Host Cache state: `write` calls doubled, meaning request 55 had entered eviction and allocation/sync on the eviction path was amplified. In multi-card settings any per-rank jitter amplifies into global latency.
+
+#### 2.4.4 Summary: three optimization threads
+
+<div class="fig">
+<svg viewBox="0 0 680 340" width="100%" font-size="13" font-weight="400" role="img" aria-label="Three attribution blocks and three optimization threads">
+<title>Three attribution blocks and three optimization threads</title>
+<rect x="30" y="40" width="620" height="52" rx="10" fill="#FBEAF0" stroke="#993556" stroke-width="0.5"/>
+<text x="340" y="58" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#72243E">Attribution 1 · Communication kernel slowdown + registered memory / RDMA contention</text>
+<text x="340" y="78" text-anchor="middle" dominant-baseline="central" fill="#993556">kernel count unchanged, collectives +260ms; degradation scales monotonically with registered memory</text>
+<rect x="30" y="102" width="620" height="52" rx="10" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<text x="340" y="120" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#412402">Attribution 2 · Cross-rank arrival skew amplified by collectives</text>
+<text x="340" y="140" text-anchor="middle" dominant-baseline="central" fill="#854F0B">3 sync points propagate slow rank; skew 110ms to 1082ms</text>
+<rect x="30" y="164" width="620" height="52" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+<text x="340" y="182" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#26215C">Attribution 3 · Amplification under consecutive requests</text>
+<text x="340" y="202" text-anchor="middle" dominant-baseline="central" fill="#534AB7">evict_host 0 to 48, tail 0.6s to 4.5s, Kernel Launch degrades 100x</text>
+<text x="340" y="238" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">↓ three optimization threads</text>
+<rect x="30" y="254" width="196" height="60" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="128" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">Improve per-transfer cost</text>
+<text x="128" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">memory form · PCIe ordering</text>
+<rect x="242" y="254" width="196" height="60" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="340" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">Reduce transfer volume</text>
+<text x="340" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">write filtering · TP dedup</text>
+<rect x="454" y="254" width="196" height="60" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="552" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">Improve space efficiency</text>
+<text x="552" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">TP shared Host KV</text>
+</svg>
+<p class="cap">Fig 3: Three trace attributions converge on three optimization threads — improve per-transfer cost (2.5/2.6), reduce transfer volume (2.7), improve space utilization (2.8).</p>
+</div>
+
+### 2.5 The physical form of Host memory
 
 Async fixes who submits, but two remaining costs come from the physical form of Host memory:
 
@@ -149,7 +255,7 @@ Async fixes who submits, but two remaining costs come from the physical form of 
 
 Measured: registered memory size is itself a cost — 80GB to 15GB, degradation falls monotonically from +20.6% to +8.8%; binding Host KV to the local NUMA per XPU topology removes most degradation (+11.5% to -2.1%).
 
-### 2.5 Platform-side PCIe ordering: IDO
+### 2.6 Platform-side PCIe ordering: IDO
 
 Hygon has a hardware constraint: of 128 high-speed PCIe lanes, 64 per CPU are fixed for CPU interconnect, leaving only 4 PCIe x16. If each P800 took a dedicated x16, the main NIC would have no PCIe left — so **two XPUs share one PCIe x16 uplink**. The direct consequence: binding strictly by P800 NUMA topology uses only half the machine memory (a typical 1.5T box gives ~750GB; split across 8 cards minus component overhead, ~75GB per card max), becoming a capacity bottleneck.
 
@@ -183,12 +289,12 @@ Forcing all NUMA nodes (e.g. H3C topology `1 1 3 3 5 5 7 7`, SGLang set to `0 1 
 <text x="340" y="334" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#4A1B0C">strict ordering: ID=A and ID=B block → D2H bandwidth down</text>
 <text x="340" y="352" text-anchor="middle" dominant-baseline="central" fill="#712B13">use IDO (ID-Based Ordering): different-source IDs no longer wait → bandwidth back</text>
 </svg>
-<p class="cap">Fig 3: Two XPUs share one Switch x16 uplink. Strict PCIe ordering blocks the two D2H writes against each other; switching to ID-Based Ordering (IDO) lets different-source-ID writes proceed independently and D2H bandwidth recovers.</p>
+<p class="cap">Fig 4: Two XPUs share one Switch x16 uplink. Strict PCIe ordering blocks the two D2H writes against each other; switching to ID-Based Ordering (IDO) lets different-source-ID writes proceed independently and D2H bandwidth recovers.</p>
 </div>
 
 The fix is to flip the PCIe RC communication policy to **ID-Based Ordering (IDO)** via a CPU register, so writes from different source IDs no longer wait for each other. Applies to NUMA one-to-one binding scenarios; after enabling, bandwidth recovers as expected.
 
-### 2.6 Write-policy semantic fix + Ghost List
+### 2.7 Write-policy semantic fix + Ghost List
 
 L1 to L2 write policy defaults to `write_back` / `write_through` / `write_through_selective` (backup only when L1 hit count ≥ 2, filtering one-shot prefixes). But under PD-disaggregated Prefill, the same request is inserted into the Radix tree twice (`cache_unfinished_req` once, `cache_finished_req` once), so a single request pushes `hit_count` to 2, and `write_through_selective` silently degrades to `write_through` — a semantic surprise.
 
@@ -213,12 +319,12 @@ Two fixes:
 <text x="60" y="344" text-anchor="start" dominant-baseline="central" fill="#27500A">MAP_SHARED buffer · only tp0 does D2H · all ranks read same indices</text>
 <text x="60" y="368" text-anchor="start" dominant-baseline="central" fill="#27500A">MLA/NSA replicated latent bit-identical → L2 effective cap ×8 · D2H traffic ÷8</text>
 </svg>
-<p class="cap">Fig 4: Three software optimizations. Write-policy semantic fix plus Ghost List cut useless writebacks; TP group shared Host KV merges N redundant copies into one, enlarging effective capacity and shrinking D2H traffic.</p>
+<p class="cap">Fig 5: Three software optimizations. Write-policy semantic fix plus Ghost List cut useless writebacks; TP group shared Host KV merges N redundant copies into one, enlarging effective capacity and shrinking D2H traffic.</p>
 </div>
 
 This policy is off by default — its benefit is conditional: whether TTFT saved by fewer D2H writes beats TTFT lost to lower hit rate depends on L2 capacity and the reuse-distance distribution. The tighter L2 is, the more filtering pays (it keeps one-shot prefixes out so limited L2 holds only proven-reusable high-value KV).
 
-### 2.7 TP group shared Host KV
+### 2.8 TP group shared Host KV
 
 This is the single biggest win. For MLA/NSA, the Host-side KV is a replicated latent — every TP rank holds the bit-identical same data (even with dp attention, redundancy remains when TP≠1). So TP=8 means: 8 identical Host memory copies (L2 effective capacity only 1/8 of nominal) + 8x D2H traffic (while PCIe bandwidth, IOMMU/TLB budget, and kernel-launch quota are per-device or host-shared).
 
@@ -269,7 +375,7 @@ End-to-end test on GLM5 Workbuddy 24K–64K, prefix reuse rate 0.82, PD disagg, 
 <rect x="60" y="364" width="560" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="381" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">hit-rate 46% to 72% is the main gain; the 12.6pt from -23% to -36% is all transfer-path optimization</text>
 </svg>
-<p class="cap">Fig 5: End-to-end TTFT waterfall. From 28.83s down to 18.45s; with cache-aware + dp-aware routing, TTFT drops further to 14.47s.</p>
+<p class="cap">Fig 6: End-to-end TTFT waterfall. From 28.83s down to 18.45s; with cache-aware + dp-aware routing, TTFT drops further to 14.47s.</p>
 </div>
 
 Two key conclusions:
