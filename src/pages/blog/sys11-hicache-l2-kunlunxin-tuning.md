@@ -192,8 +192,8 @@ HiCache 的核心思路是把「前缀的索引结构」和「KV 数据的存放
 <rect x="510" y="224" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="527" y="234" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
 <rect x="470" y="248" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="487" y="258" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
 <rect x="510" y="248" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="527" y="258" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
-<text x="540" y="290" text-anchor="middle" dominant-baseline="central" fill="#444441">✓ Page 连续 + 页内 Layer 内 Token 连续</text>
-<text x="540" y="308" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">→ Direct DMA，兼顾 Page IO 与 Layer IO</text>
+<text x="540" y="290" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">✓ Page 连续 + 页内 Layer 连续</text>
+<text x="540" y="308" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">→ Direct DMA 兼顾 Page/Layer IO</text>
 <text x="540" y="326" text-anchor="middle" dominant-baseline="central" fill="#993556">✗ 需 direct backend，小 page 碎片化</text>
 <text x="135" y="298" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">✓ 同 Layer 内 Page 连续</text>
 <text x="135" y="316" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">→ DMA 按 Layer 合并</text>

@@ -196,8 +196,9 @@ Three one-liners:
 <rect x="515" y="220" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="532" y="230" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
 <rect x="475" y="244" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="492" y="254" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
 <rect x="515" y="244" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="532" y="254" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
-<text x="542" y="292" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">+ page contiguous + layer tokens contiguous</text>
-<text x="542" y="312" text-anchor="middle" dominant-baseline="central" fill="#993556">- needs direct backend, small-page fragmentation</text>
+<text x="542" y="290" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">+ page contiguous + layer tokens contiguous</text>
+<text x="542" y="309" text-anchor="middle" dominant-baseline="central" fill="#993556">- needs direct backend</text>
+<text x="542" y="327" text-anchor="middle" dominant-baseline="central" fill="#993556">- small-page fragmentation</text>
 <rect x="60" y="360" width="560" height="36" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="378" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">Same data, different address order: direct-by-layer vs Gather Kernel vs Direct DMA</text>
 </svg>
