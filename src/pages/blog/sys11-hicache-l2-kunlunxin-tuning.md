@@ -1,6 +1,6 @@
 ---
 title: 推理系统基础设施手记（十一）：SGLang HiCache L2 在昆仑芯 P800/P900 上的适配与调优实战
-description: 把 SGLang HiCache 的 L2（Host DRAM 前缀缓存）真正跑快：从分层架构与净收益公式出发，落到昆仑芯 P800/P900 上的布局选择（page_first_direct → layer_first）、DMA 段数、异步搬运、NUMA 亲和、透明大页、PCIe IDO 保序、写入策略语义修复与 Ghost List、TP 组共享 Host KV，并补入通信算子劣化、跨 Rank 到达偏差、连续请求退化三块深度 Trace 归因，最后给出端到端 TTFT 从 28.83s 降到 18.45s（叠加 cache-aware + dp-aware 路由降到 14.47s）的实测收益。
+description: 把 SGLang HiCache 的 L2（Host DRAM 前缀缓存）真正跑快：从分层架构与净收益公式出发，落到昆仑芯 P800/P900 上的布局选择（page_first_direct → layer_first）、DMA 段数、异步搬运、NUMA 亲和、透明大页、PCIe IDO 保序、写入策略语义修复与 Ghost List、TP 组共享 Host KV，并补入通信算子劣化、跨 Rank 到达偏差、连续请求退化三块深度 Trace 归因，最后给出端到端 TTFT 从 28.83s 降到 18.45s（叠加 cache-aware + dp-aware 路由降到 14.47s）的实测收益；文末附四项优化的归属说明与上游 SGLang main 状态对照（截至 2026-12-17）。
 pubDate: 2026-09-15
 series: 推理系统基础设施手记
 lang: zh
@@ -478,6 +478,19 @@ L1 → L2 的写入策略默认有 `write_back` / `write_through` / `write_throu
 这是单项收益最大的一条。对 MLA/NSA 架构，Host 侧 KV 是一个 replicated latent，每个 TP rank 持有逐 bit 相同的同一份数据（即使开 dp attention，TP≠1 时仍有冗余）。于是 TP=8 意味着：8 份完全相同的 Host 内存副本（L2 有效容量只有名义值 1/8）+ 8 倍 D2H 流量（而 PCIe 带宽、IOMMU/TLB 预算、kernel launch 配额都是按设备或主机共享的）。
 
 机制：一个 TP 组共用一份 `MAP_SHARED` 的 Host Buffer，只有组内 rank 0 执行 D2H 写入，所有 rank 用相同 indices 读取。介质约束决定走 `/dev/shm` + `MADV_HUGEPAGE`（XPU 驱动无法注册 hugetlbfs，但 THP-backed tmpfs 注册正常），注册期间临时切 `MPOL_INTERLEAVE` 覆盖全部在线 node。附带效果是共享模式下 NUMA 绑定从必选变可选（L2 内存本身已跨 node 交织）。正确性依赖隐式不变量：host pool 的 alloc/free 必须在各 rank 上 SPMD 确定一致，并提供可选自检开关做跨 rank 哈希一致性校验。
+
+### 2.9 归属说明：与上游 SGLang HiCache 的状态对照（截至 2026-12-17）
+
+> 2.5–2.8 的四项优化，是**昆仑芯 P800/P900 适配分支与平台侧配置**上的改动，不代表上游 `sgl-project/sglang` main 的 HiCache 默认能力。截至 2026-12-17 对照上游 main 的代码与 PR，状态如下：
+
+| 优化 | 归属 | 上游 main 现状（2026-12-17） | 上游 PR / 代码依据 |
+|---|---|---|---|
+| 2.5 Host 内存形态：THP / NUMA / LIFO | 本地适配分支 | **没有**。上游 `memory_pool_host.py` 无 NUMA 绑定、无 `madvise(MADV_HUGEPAGE)`；空闲槽仍是 `free_slots[:need_size]` 顺序切分 + 延迟合并，不是 LIFO | NUMA 相关 #54342、#46710 仍 open；#51351（2026-11-20 合并）是全局 `SGLANG_DISABLE_THP` 开关，不是 HiCache host pool 大页优化 |
+| 2.6 平台侧 PCIe IDO 保序 | 平台 / 固件配置（CPU 寄存器） | **不属于 HiCache 代码**。SGLang 仓库内没有对应实现，只能算海光平台部署调优 | 无上游 PR |
+| 2.7 写入策略修复 + Ghost List | 策略上游原生；修复方式不同；Ghost List 本地自研 | `write_through_selective` 上游本就有。同请求重复计数问题上游在 #41520 用另一种方式修了（2026-10-02 合并，晚于本文 09-15）：仅 `insert_req` 累加 `hit_count`，checkpoint、prompt-split 重插与 storage fill 均不计（`cache_unfinished_req` → `checkpoint_req`，`chunked` → `record_end`）。同类修复 #30689 已关闭未合并。**Ghost List 未检索到上游实现或 PR** | #41520、#30689 |
+| 2.8 TP 组共享 Host KV | 本地自研（`/dev/shm` + `MAP_SHARED` 单份 buffer，rank0 D2H，全 rank 共读） | **不是这套机制**。上游只有 MLA/DSA host dedup：源 rank 持有 host pool，加载时经独立 NCCL 组逐层 broadcast 恢复；#36800（2026-09-08 合并）仅为原语、默认关闭，`maybe_create_mla_host_dedup_context` 在 main 上只有定义与单测、未接入生产路径；接入 PR #26691 已关闭未合并，#44536 / #45141 / #42009 仍 open | #36800、#26691、#44536、#45141、#42009 |
+
+一句话：四项里只有 `write_through_selective` 策略本身是上游能力，其语义问题在上游有对应修复（实现不同、时间在本文之后）；TP 组共享 Host KV 在上游只有机制不同的 MLA/DSA host dedup 原语且尚未接通；Host 内存形态与 PCIe IDO 均不在上游 HiCache 中。复现本文结果需要昆仑芯适配分支与对应平台配置，不能假设它们是上游开关；上述上游状态也不影响本文实测数据的有效性。
 
 ## 3. 收益汇总
 
