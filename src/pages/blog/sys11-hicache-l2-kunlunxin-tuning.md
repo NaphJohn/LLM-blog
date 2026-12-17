@@ -129,7 +129,95 @@ HiCache 的核心思路是把「前缀的索引结构」和「KV 数据的存放
 
 ### 2.1 布局选择：page_first_direct → layer_first
 
-HiCache L2 的 KV 布局主要有三种：`layer_first`、`page_first`、`page_first_direct`。初版实现选用了 `page_first_direct`——整页连续、单 layer 内 page_size 个 token 连续，适合 direct（DMA）式搬运。
+先讲清楚三种布局的本质区别：**KV Cache 在 Host DRAM（HiCache L2）里，究竟优先按 Layer 组织还是按 Page 组织，以及是否采用直接映射的物理布局。** 三者存的 KV 数据本身没有区别，差异只在内存地址连续性、读写粒度，以及 GPU↔CPU 搬运时 DMA 的效率。
+
+一句话记住：
+
+- `layer_first`：同一层的数据连续，适合按层批量搬运。
+- `page_first`：同一个 Page 的多层数据聚集，适合按 Page 组织访问。
+- `page_first_direct`：保持 Page 优先，但采用更直接的物理地址映射，通常增加跨层、跨 Page 搬运的碎片化。
+
+<div class="fig">
+<svg viewBox="0 0 680 415" width="100%" font-size="13" font-weight="400" role="img" aria-label="三种 KV 布局的内存排布">
+<title>三种 KV 布局的内存排布</title>
+<text x="340" y="28" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#1a1a1a">三种 KV 布局的内存排布</text>
+<text x="340" y="50" text-anchor="middle" dominant-baseline="central" fill="#374151">示例: page_num=2 · layer_num=3 · page_size=2 · 每格是一个 token 的一层 KV 单元 · 格子顺序即地址顺序</text>
+<rect x="40" y="68" width="190" height="282" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="135" y="90" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">layer_first</text>
+<text x="135" y="109" text-anchor="middle" dominant-baseline="central" fill="#444441">先 Layer → Page → Token</text>
+<rect x="55" y="128" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="72" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="95" y="128" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="112" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="135" y="128" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="152" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="175" y="128" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="192" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="55" y="154" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="72" y="164" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="95" y="154" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="112" y="164" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="135" y="154" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="152" y="164" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="175" y="154" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="192" y="164" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="55" y="180" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="72" y="190" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="95" y="180" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="112" y="190" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="135" y="180" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="152" y="190" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="175" y="180" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="192" y="190" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="245" y="68" width="190" height="282" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="340" y="90" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">page_first</text>
+<text x="340" y="109" text-anchor="middle" dominant-baseline="central" fill="#444441">先 Page → Token → Layer</text>
+<rect x="265" y="128" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="282" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="305" y="128" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="322" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="345" y="128" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="362" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="265" y="154" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="282" y="164" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="305" y="154" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="322" y="164" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="345" y="154" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="362" y="164" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="265" y="180" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="282" y="190" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="305" y="180" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="322" y="190" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="345" y="180" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="362" y="190" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="265" y="206" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="282" y="216" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="305" y="206" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="322" y="216" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="345" y="206" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="362" y="216" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<text x="335" y="248" text-anchor="middle" dominant-baseline="central" fill="#444441">Page0: Token0,Token1</text>
+<text x="335" y="266" text-anchor="middle" dominant-baseline="central" fill="#444441">Page1: Token0,Token1</text>
+<text x="335" y="298" text-anchor="middle" dominant-baseline="central" fill="#185FA5">✓ Page 整块连续</text>
+<text x="335" y="316" text-anchor="middle" dominant-baseline="central" fill="#185FA5">→ 适合 L3 / RDMA zero-copy</text>
+<text x="335" y="334" text-anchor="middle" dominant-baseline="central" fill="#993556">✗ 需 Gather Kernel 重排为 Layer</text>
+<rect x="440" y="68" width="200" height="282" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="540" y="90" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">page_first_direct</text>
+<text x="540" y="109" text-anchor="middle" dominant-baseline="central" fill="#444441">先 Page → Layer → Token</text>
+<rect x="470" y="128" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="487" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="510" y="128" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="527" y="138" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="470" y="152" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="487" y="162" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="510" y="152" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="527" y="162" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="470" y="176" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="487" y="186" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="510" y="176" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="527" y="186" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="470" y="200" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="487" y="210" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="510" y="200" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="527" y="210" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="470" y="224" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="487" y="234" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="510" y="224" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="527" y="234" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="470" y="248" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="487" y="258" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="510" y="248" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="527" y="258" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<text x="540" y="290" text-anchor="middle" dominant-baseline="central" fill="#444441">✓ Page 连续 + 页内 Layer 内 Token 连续</text>
+<text x="540" y="308" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">→ Direct DMA，兼顾 Page IO 与 Layer IO</text>
+<text x="540" y="326" text-anchor="middle" dominant-baseline="central" fill="#993556">✗ 需 direct backend，小 page 碎片化</text>
+<text x="135" y="298" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">✓ 同 Layer 内 Page 连续</text>
+<text x="135" y="316" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">→ DMA 按 Layer 合并</text>
+<text x="135" y="334" text-anchor="middle" dominant-baseline="central" fill="#993556">✗ 一个 Page 拆成多层段</text>
+<rect x="60" y="362" width="560" height="36" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="340" y="380" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">同样的数据、不同的地址顺序：搬运方式从「直接按层」到「Gather 重排」到「Direct DMA」</text>
+</svg>
+<p class="cap">图 3：三种布局的内存排布。每格是一个 token 在某一层的 KV 单元，格子排列顺序就是物理地址顺序。layer_first 按层连续；page_first 按 token 聚齐多层；page_first_direct 以 Page 为最外维、页内按层连续。颜色仅用于区分 Layer。</p>
+</div>
+
+三者的系统性对比：
+
+| 对比维度 | `layer_first` | `page_first` | `page_first_direct` |
+|---|---|---|---|
+| 最外层维度 | Layer | Page | Page |
+| Page 内部顺序 | 按 Layer 分散 | Token-major | Layer-major |
+| 单个 Page 是否连续 | 否 | 是 | 是 |
+| 单个 Layer 内 Token 是否连续 | 是 | 否 | 是 |
+| H2D/D2H 搬运 | 直接按 Layer 搬运 | 需 Gather Kernel 重排 | Direct DMA |
+| Kernel backend | 支持 | 支持 | 不支持 |
+| Direct backend | 支持 | 不支持 | 支持 |
+| Mooncake zero-copy | 不适合 | 适合 | 适合 |
+
+初版实现选用了 `page_first_direct`——整页连续、单 layer 内 page_size 个 token 连续，适合 direct（DMA）式搬运。
 
 快速验证的结果却令人沮丧：关闭 HiCache 时首条请求 5.95s，开启后变成 15.44s，且 Replay 请求（全命中）也略有提升。说明代价与写回的数据规模直接挂钩，而非一次性固定开销。
 
@@ -172,10 +260,18 @@ HiCache L2 的 KV 布局主要有三种：`layer_first`、`page_first`、`page_f
 <rect x="120" y="356" width="440" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="373" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">两端布局一致 → 无需维度交换 → 净收益转正 (冷启 10.7s → 7.9s)</text>
 </svg>
-<p class="cap">图 3：布局选择直接决定 DMA 提交段数。layer_first 让 host 与 device 两侧布局一致，算子内部不再做维度交换，段数从 page_num×layer_num 降到 layer_num。</p>
+<p class="cap">图 4：布局选择直接决定 DMA 提交段数。layer_first 让 host 与 device 两侧布局一致，算子内部不再做维度交换，段数从 page_num×layer_num 降到 layer_num。</p>
 </div>
 
 主路线由此定型：**layer_first + 双向异步**。Host 布局换成 layer_first 后，搬运算子换成同布局的 `transfer_kv_per_layer_mla`（H2D 逐层）/ `transfer_kv_all_layer_mla`（D2H 整体），冷启动首条请求从 10.74s 降到 7.91s。
+
+选型建议可以按目标分层：
+
+- **重点是 L1↔L2 的 Host DRAM 搬运效率**：选 `layer_first`，同层连续可直接按层合并 DMA，段数从 `page_num × layer_num` 降到 `layer_num`。
+- **重点是 L2↔L3 的 Mooncake/RDMA 零拷贝**：选 `page_first` 或 `page_first_direct`，单页整块连续才能做 zero-copy；`page_first` 从 Host 加载时要额外用 `transfer_kv_per_layer_pf_lf` 做 Gather Kernel 重排。
+- **想在同一布局里兼顾 Page 连续与 Direct DMA**：`page_first_direct` 是折中，但要关注它的 DMA 分段数——不要因为它同时满足 Page 连续和 Layer 内 Token 连续，就想当然认为实际 DMA 性能最好。
+
+结论是：**先把 `layer_first` 作为 L2 主路径，再根据是否引入 Mooncake L3 决定要不要切到 page-first 布局。** 主路线从初版 `page_first_direct` 调整为 `layer_first + kernel backend + 双向异步`，原因不是数据量变小，而是同样的数据在 layer_first 下能合并搬运、显著降低 DMA 提交次数。
 
 ### 2.2 把传输提交挪出调度主线程
 
@@ -295,7 +391,7 @@ process_batch_result_disagg_prefill
 <text x="552" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">提升空间利用效率</text>
 <text x="552" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">TP 组共享 Host KV</text>
 </svg>
-<p class="cap">图 4：三块 Trace 归因收束成三条优化主线——改善单次传输代价（2.5/2.6）、减少传输总量（2.7）、提升空间利用效率（2.8）。</p>
+<p class="cap">图 5：三块 Trace 归因收束成三条优化主线——改善单次传输代价（2.5/2.6）、减少传输总量（2.7）、提升空间利用效率（2.8）。</p>
 </div>
 
 ### 2.5 Host 内存的物理形态
@@ -342,7 +438,7 @@ process_batch_result_disagg_prefill
 <text x="340" y="334" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#4A1B0C">严格保序: ID=A 与 ID=B 互相阻塞 → D2H 带宽↓</text>
 <text x="340" y="352" text-anchor="middle" dominant-baseline="central" fill="#712B13">改 IDO (ID-Based Ordering): 不同来源 ID 不再互等 → 带宽恢复</text>
 </svg>
-<p class="cap">图 5：两颗 XPU 共享同一 Switch 的 x16 上行。严格 PCIe 保序让两路 D2H 写事务互相阻塞；改为 ID-Based Ordering (IDO) 后，不同来源 ID 的写事务不再互相等待，D2H 带宽回升符合预期。</p>
+<p class="cap">图 6：两颗 XPU 共享同一 Switch 的 x16 上行。严格 PCIe 保序让两路 D2H 写事务互相阻塞；改为 ID-Based Ordering (IDO) 后，不同来源 ID 的写事务不再互相等待，D2H 带宽回升符合预期。</p>
 </div>
 
 解法是修改 CPU 寄存器，把 PCIe RC 端的通信策略调整为**基于 ID 的保序（IDO）**，让不同来源 ID 的写事务不再互相等待。适用于需要 NUMA 一对一绑定的场景，开启后性能回升符合预期。
@@ -372,7 +468,7 @@ L1 → L2 的写入策略默认有 `write_back` / `write_through` / `write_throu
 <text x="60" y="344" text-anchor="start" dominant-baseline="central" fill="#27500A">MAP_SHARED buffer · 仅 tp0 执行 D2H · 所有 rank 同 indices 读取</text>
 <text x="60" y="368" text-anchor="start" dominant-baseline="central" fill="#27500A">MLA/NSA replicated latent 逐 bit 相同 → L2 有效容量 ×8 · D2H 流量 ÷8</text>
 </svg>
-<p class="cap">图 6：三项软件优化。写入策略语义修复 + Ghost List 减少无效写回；TP 组共享 Host KV 把多份冗余合并成一份，放大有效容量并削减 D2H 流量。</p>
+<p class="cap">图 7：三项软件优化。写入策略语义修复 + Ghost List 减少无效写回；TP 组共享 Host KV 把多份冗余合并成一份，放大有效容量并削减 D2H 流量。</p>
 </div>
 
 该策略默认关闭——收益是有条件的：节省的 D2H 带来的 TTFT 下降 与 命中率下降带来的 TTFT 上升 谁占优，取决于 L2 容量与数据集复用距离分布。L2 越紧张，过滤越有价值（挡住一次性前缀，让有限 L2 装「已被证明会复用」的高价值 KV）。
@@ -428,7 +524,7 @@ GLM5 Workbuddy 24K–64K、前缀理论复用率 0.82、PD 分离、并发 10 �
 <rect x="60" y="364" width="560" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="381" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">命中率 46%→72% 是主体收益；-23%→-36% 的 12.6pt 全来自传输路径优化</text>
 </svg>
-<p class="cap">图 7：端到端 TTFT 瀑布。从 28.83s 降到 18.45s；再叠加 cache-aware + dp-aware 路由，TTFT 进一步降到 14.47s。</p>
+<p class="cap">图 8：端到端 TTFT 瀑布。从 28.83s 降到 18.45s；再叠加 cache-aware + dp-aware 路由，TTFT 进一步降到 14.47s。</p>
 </div>
 
 两点关键结论：

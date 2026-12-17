@@ -129,7 +129,95 @@ Landing HiCache on P800/P900 touches three layers:
 
 ### 2.1 Layout choice: page_first_direct to layer_first
 
-HiCache L2 has three KV layouts: `layer_first`, `page_first`, `page_first_direct`. The first build chose `page_first_direct` — whole page contiguous, single layer page_size tokens contiguous, suited to direct (DMA) copy.
+First, what actually separates the three layouts: **is KV Cache in Host DRAM (HiCache L2) organized layer-first or page-first, and does it use a direct physical address mapping?** The KV data itself is identical; only address contiguity, access granularity, and DMA efficiency during GPU↔CPU transfer differ.
+
+Three one-liners:
+
+- `layer_first`: same-layer data contiguous, good for layer-wise bulk copy.
+- `page_first`: all layers of one page clustered, good for page-organized access.
+- `page_first_direct`: page-first layout with a more direct physical mapping, usually more fragmentation on cross-layer / cross-page copies.
+
+<div class="fig">
+<svg viewBox="0 0 680 415" width="100%" font-size="13" font-weight="400" role="img" aria-label="Memory layout of three KV layouts">
+<title>Memory layout of three KV layouts</title>
+<text x="340" y="28" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#1a1a1a">Memory layout of the three KV layouts</text>
+<text x="340" y="50" text-anchor="middle" dominant-baseline="central" fill="#374151">Example: page_num=2 · layer_num=3 · page_size=2 · each cell is one token's KV unit for one layer · cell order is address order</text>
+<rect x="40" y="68" width="190" height="270" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="135" y="90" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">layer_first</text>
+<text x="135" y="108" text-anchor="middle" dominant-baseline="central" fill="#444441">Layer → Page → Token</text>
+<rect x="55" y="124" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="72" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="95" y="124" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="112" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="135" y="124" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="152" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="175" y="124" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="192" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="55" y="148" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="72" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="95" y="148" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="112" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="135" y="148" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="152" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="175" y="148" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="192" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="55" y="172" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="72" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="95" y="172" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="112" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="135" y="172" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="152" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="175" y="172" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="192" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<text x="135" y="226" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">+ same-layer pages contiguous</text>
+<text x="135" y="248" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">+ DMA merges per layer</text>
+<text x="135" y="270" text-anchor="middle" dominant-baseline="central" fill="#993556">- one page split across layers</text>
+<text x="135" y="292" text-anchor="middle" dominant-baseline="central" fill="#993556">- not for page-wise Mooncake</text>
+<text x="135" y="320" text-anchor="middle" dominant-baseline="central" fill="#444441">Matches GPU KV pool layout</text>
+<rect x="245" y="68" width="190" height="270" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="340" y="90" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">page_first</text>
+<text x="340" y="108" text-anchor="middle" dominant-baseline="central" fill="#444441">Page → Token → Layer</text>
+<rect x="265" y="124" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="282" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="305" y="124" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="322" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="345" y="124" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="362" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="265" y="148" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="282" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="305" y="148" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="322" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="345" y="148" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="362" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="265" y="172" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="282" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="305" y="172" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="322" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="345" y="172" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="362" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="265" y="196" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="282" y="206" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="305" y="196" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="322" y="206" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="345" y="196" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="362" y="206" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<text x="340" y="240" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">+ whole page contiguous</text>
+<text x="340" y="262" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">+ fits L3 / RDMA zero-copy</text>
+<text x="340" y="284" text-anchor="middle" dominant-baseline="central" fill="#993556">- needs Gather Kernel to layer</text>
+<text x="340" y="320" text-anchor="middle" dominant-baseline="central" fill="#444441">Token-major within a page</text>
+<rect x="445" y="68" width="195" height="270" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="542" y="90" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#2C2C2A">page_first_direct</text>
+<text x="542" y="108" text-anchor="middle" dominant-baseline="central" fill="#444441">Page → Layer → Token</text>
+<rect x="475" y="124" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="492" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="515" y="124" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="532" y="134" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="475" y="148" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="492" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="515" y="148" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="532" y="158" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="475" y="172" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="492" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="515" y="172" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="532" y="182" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="475" y="196" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="492" y="206" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="515" y="196" width="34" height="20" rx="4" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/><text x="532" y="206" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#26215C">L0</text>
+<rect x="475" y="220" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="492" y="230" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="515" y="220" width="34" height="20" rx="4" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/><text x="532" y="230" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#04342C">L1</text>
+<rect x="475" y="244" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="492" y="254" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<rect x="515" y="244" width="34" height="20" rx="4" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/><text x="532" y="254" text-anchor="middle" dominant-baseline="central" font-size="11" fill="#042C53">L2</text>
+<text x="542" y="292" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">+ page contiguous + layer tokens contiguous</text>
+<text x="542" y="312" text-anchor="middle" dominant-baseline="central" fill="#993556">- needs direct backend, small-page fragmentation</text>
+<rect x="60" y="360" width="560" height="36" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="340" y="378" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">Same data, different address order: direct-by-layer vs Gather Kernel vs Direct DMA</text>
+</svg>
+<p class="cap">Fig 3: Memory layout of the three layouts. Each cell is one token's KV unit for a layer; cell order is physical address order. layer_first keeps a layer contiguous; page_first clusters all layers per token; page_first_direct puts page outermost with layers contiguous inside. Colors only distinguish layers.</p>
+</div>
+
+Systematic comparison:
+
+| Dimension | `layer_first` | `page_first` | `page_first_direct` |
+|---|---|---|---|
+| Outermost dimension | Layer | Page | Page |
+| Order within page | scattered by layer | Token-major | Layer-major |
+| Single page contiguous | No | Yes | Yes |
+| Tokens within one layer contiguous | Yes | No | Yes |
+| H2D/D2H copy | direct by layer | needs Gather Kernel | Direct DMA |
+| Kernel backend | supported | supported | not supported |
+| Direct backend | supported | not supported | supported |
+| Mooncake zero-copy | not suitable | suitable | suitable |
+
+The first build chose `page_first_direct` — whole page contiguous, single layer page_size tokens contiguous, suited to direct (DMA) copy.
 
 A quick test was discouraging: with HiCache off, the first request took 5.95s; with it on, 15.44s, and even the all-hit Replay request got slightly worse. The cost tracks the amount of data written back, not a fixed one-time overhead.
 
@@ -172,10 +260,18 @@ Switching to `layer_first` (dims `(layer, size, 1, kv_dim)`), same-layer pages b
 <rect x="120" y="356" width="440" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="373" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">both sides same layout → no transpose → net benefit turns positive (cold 10.7s → 7.9s)</text>
 </svg>
-<p class="cap">Fig 3: Layout choice decides the DMA segment count. layer_first makes host and device layouts identical, so no transpose is needed inside the operator; segments drop from page_num×layer_num to layer_num.</p>
+<p class="cap">Fig 4: Layout choice decides the DMA segment count. layer_first makes host and device layouts identical, so no transpose is needed inside the operator; segments drop from page_num×layer_num to layer_num.</p>
 </div>
 
 The main route is set: **layer_first + bidirectional async**. With host layout switched to layer_first, the copy operators become same-layout `transfer_kv_per_layer_mla` (H2D per layer) / `transfer_kv_all_layer_mla` (D2H whole); cold-start first request drops from 10.74s to 7.91s.
+
+Selection guidance by goal:
+
+- **Priority is L1↔L2 Host DRAM transfer efficiency**: choose `layer_first`; same-layer contiguity lets DMA merge per layer, cutting segments from `page_num × layer_num` to `layer_num`.
+- **Priority is L2↔L3 Mooncake/RDMA zero-copy**: choose `page_first` or `page_first_direct`; a whole page must be contiguous for zero-copy. `page_first` needs `transfer_kv_per_layer_pf_lf` with a Gather Kernel to reorder on host load.
+- **Want page contiguity and Direct DMA in one layout**: `page_first_direct` is the compromise, but watch its DMA segment count — do not assume best DMA performance just because it has both page contiguity and within-layer token contiguity.
+
+Bottom line: **take `layer_first` as the L2 main path first, then decide whether to switch to a page-first layout based on whether Mooncake L3 is introduced.** The main route moved from the initial `page_first_direct` to `layer_first + kernel backend + bidirectional async` not because the data shrank, but because the same data can be merged under layer_first, sharply reducing DMA submissions.
 
 ### 2.2 Move transfer submission out of the scheduler thread
 
@@ -290,7 +386,7 @@ Model compute barely changed (~1% delta); logical backup work was essentially th
 <text x="552" y="274" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#04342C">Improve space efficiency</text>
 <text x="552" y="296" text-anchor="middle" dominant-baseline="central" fill="#0F6E56">TP shared Host KV</text>
 </svg>
-<p class="cap">Fig 4: Three trace attributions converge on three optimization threads — improve per-transfer cost (2.5/2.6), reduce transfer volume (2.7), improve space utilization (2.8).</p>
+<p class="cap">Fig 5: Three trace attributions converge on three optimization threads — improve per-transfer cost (2.5/2.6), reduce transfer volume (2.7), improve space utilization (2.8).</p>
 </div>
 
 ### 2.5 The physical form of Host memory
@@ -337,7 +433,7 @@ Forcing all NUMA nodes (e.g. H3C topology `1 1 3 3 5 5 7 7`, SGLang set to `0 1 
 <text x="340" y="334" text-anchor="middle" dominant-baseline="central" font-weight="500" fill="#4A1B0C">strict ordering: ID=A and ID=B block → D2H bandwidth down</text>
 <text x="340" y="352" text-anchor="middle" dominant-baseline="central" fill="#712B13">use IDO (ID-Based Ordering): different-source IDs no longer wait → bandwidth back</text>
 </svg>
-<p class="cap">Fig 5: Two XPUs share one Switch x16 uplink. Strict PCIe ordering blocks the two D2H writes against each other; switching to ID-Based Ordering (IDO) lets different-source-ID writes proceed independently and D2H bandwidth recovers.</p>
+<p class="cap">Fig 6: Two XPUs share one Switch x16 uplink. Strict PCIe ordering blocks the two D2H writes against each other; switching to ID-Based Ordering (IDO) lets different-source-ID writes proceed independently and D2H bandwidth recovers.</p>
 </div>
 
 The fix is to flip the PCIe RC communication policy to **ID-Based Ordering (IDO)** via a CPU register, so writes from different source IDs no longer wait for each other. Applies to NUMA one-to-one binding scenarios; after enabling, bandwidth recovers as expected.
@@ -367,7 +463,7 @@ Two fixes:
 <text x="60" y="344" text-anchor="start" dominant-baseline="central" fill="#27500A">MAP_SHARED buffer · only tp0 does D2H · all ranks read same indices</text>
 <text x="60" y="368" text-anchor="start" dominant-baseline="central" fill="#27500A">MLA/NSA replicated latent bit-identical → L2 effective cap ×8 · D2H traffic ÷8</text>
 </svg>
-<p class="cap">Fig 6: Three software optimizations. Write-policy semantic fix plus Ghost List cut useless writebacks; TP group shared Host KV merges N redundant copies into one, enlarging effective capacity and shrinking D2H traffic.</p>
+<p class="cap">Fig 7: Three software optimizations. Write-policy semantic fix plus Ghost List cut useless writebacks; TP group shared Host KV merges N redundant copies into one, enlarging effective capacity and shrinking D2H traffic.</p>
 </div>
 
 This policy is off by default — its benefit is conditional: whether TTFT saved by fewer D2H writes beats TTFT lost to lower hit rate depends on L2 capacity and the reuse-distance distribution. The tighter L2 is, the more filtering pays (it keeps one-shot prefixes out so limited L2 holds only proven-reusable high-value KV).
@@ -423,7 +519,7 @@ End-to-end test on GLM5 Workbuddy 24K–64K, prefix reuse rate 0.82, PD disagg, 
 <rect x="60" y="364" width="560" height="34" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
 <text x="340" y="381" text-anchor="middle" dominant-baseline="central" fill="#2C2C2A">hit-rate 46% to 72% is the main gain; the 12.6pt from -23% to -36% is all transfer-path optimization</text>
 </svg>
-<p class="cap">Fig 7: End-to-end TTFT waterfall. From 28.83s down to 18.45s; with cache-aware + dp-aware routing, TTFT drops further to 14.47s.</p>
+<p class="cap">Fig 8: End-to-end TTFT waterfall. From 28.83s down to 18.45s; with cache-aware + dp-aware routing, TTFT drops further to 14.47s.</p>
 </div>
 
 Two key conclusions:
