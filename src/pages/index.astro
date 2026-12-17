@@ -64,6 +64,7 @@ const op = [
   { href: base + 'blog/op1-mla-operator', title: '（一）MLA 多头潜在注意力的算子级实现：c_kv / W_DKV / W_UK / W_UV 逐行伪代码', date: '2026-08-07' },
   { href: base + 'blog/op2-model-quantization', title: '（二）模型量化——从精度谱系到四条路线的总览（量化手记全系列的导读入口）', date: '2026-09-08' },
   { href: base + 'blog/op3-eagleqbsa', title: '（三）昇腾 EagleQBSA——量化×稀疏联合注意力：QK INT8 / PV FP8 分布感知配方与昇腾 950 Vector 侧优化（整网最高 7.6×）', date: '2026-10-21' },
+  { href: base + 'blog/op4-flashattention-1-2-3', title: '（四）FlashAttention 1→3 演进——FA1 省 IO 的分块、FA2 吃满算力的并行、FA3 的 Hopper 异步流水线与 FP8', date: '2026-12-17' },
 ];
 const qt = [
   { href: base + 'blog/qt1-quantization-basics', title: '（一）量化的基本语言——粒度、对称性、校准，与四条路线怎么选', date: '2026-10-27' },
@@ -304,7 +305,7 @@ const totalBi = totalAll - aihot.length;
       </ul>
 
       <h2 id="s-op">算子讲解手记</h2>
-      <p class="series-tag">系列 · 共 3 篇（持续更新）。把前沿架构里常被一笔带过的算子写成可照着实现的逐行伪代码：首篇 MLA 多头潜在注意力的 c_kv / W_DKV / W_UK / W_UV 算子与缓存压缩量级；第二篇模型量化本身就是量化手记的导读入口——保留精度谱系表，另加一张按「改什么」分成四条路线的谱系总表（RTN / GPTQ / AWQ / SmoothQuant / QuaRot / SpinQuant / DuQuant / KIVI 的上限位宽、计算成本、校准需求与可叠加性），想深入某个方法直接跳对应手记；第三篇昇腾 EagleQBSA 量化×稀疏联合注意力（QK 按块 INT8 + V/P 按通道 FP8 的分布感知配方、Cube→Vector 直搬转置与 Softmax 归约列化，整网注意力最高 7.6×）。后续覆盖 GQA / MQA、归一化、路由等算子。每篇附英文对照。</p>
+      <p class="series-tag">系列 · 共 4 篇（持续更新）。把前沿架构里常被一笔带过的算子写成可照着实现的逐行伪代码：首篇 MLA 多头潜在注意力的 c_kv / W_DKV / W_UK / W_UV 算子与缓存压缩量级；第二篇模型量化本身就是量化手记的导读入口——保留精度谱系表，另加一张按「改什么」分成四条路线的谱系总表（RTN / GPTQ / AWQ / SmoothQuant / QuaRot / SpinQuant / DuQuant / KIVI 的上限位宽、计算成本、校准需求与可叠加性），想深入某个方法直接跳对应手记；第三篇昇腾 EagleQBSA 量化×稀疏联合注意力（QK 按块 INT8 + V/P 按通道 FP8 的分布感知配方、Cube→Vector 直搬转置与 Softmax 归约列化，整网注意力最高 7.6×）；第四篇 FlashAttention 1→3 演进——FA1 的分块 + 在线 softmax + 反向重计算（把 N×N 留在 SRAM）、FA2 的延迟重缩放 + 序列并行 + 按 Q 切分 warp（A100 利用率 25–40% 推到 50–73%）、FA3 的 TMA/WGMMA + warp specialization + ping-pong 调度 + FP8 分块量化与不相干处理（H100 FP16 740 TFLOPs/s、FP8 近 1.2 PFLOPs/s）。后续覆盖 GQA / MQA、归一化、路由等算子。每篇附英文对照。</p>
       <ul class="post-list">
         {op.map((p) => (
           <li><a href={p.href}>{p.title}</a><div class="date">{p.date}</div></li>
