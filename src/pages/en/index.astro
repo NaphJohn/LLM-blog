@@ -12,6 +12,7 @@ const spec = [
   { href: base + 'en/blog/ep6-eagle3', title: "EAGLE-3 Deep Dive: Drop the Feature Constraint, Let the Drafter Scale", date: '2026-08-04' },
   { href: base + 'en/blog/ep7-mtp-dspark', title: 'MTP Heads and Confidence Heads: Linking Three Self-Drafting Routes into One Chain', date: '2026-08-19' },
   { href: base + 'en/blog/ep8-dflash2-and-combining', title: 'DFlash 2 and the Combine Question: Block-Diffusion Upgrade, but Why Not Stack DSpark Scheduling?', date: '2026-09-09' },
+  { href: base + 'en/blog/ep9-dspark-throughput-kunlun', title: 'DSpark Throughput Arithmetic and the GLM-5.2 Engineering Port: E[τ], Confidence Payoff, Kunlunxin P800', date: '2026-12-24' },
 ];
 const mm = [
   { href: base + 'en/blog/mm1-foundations', title: '(1) Foundations & Alignment — from "Writing" to "Seeing & Acting"', date: '2026-07-31' },
@@ -280,7 +281,7 @@ const totalBi = totalAll - hot.length;
       </ul>
 
       <h2 id="s-spec">Speculative Decoding Notes</h2>
-      <p class="series-tag">Series · 8 episodes, in order: fundamentals → the autoregressive drafter's ceiling → DFlash / DSpark deep dives → a head-to-head → EAGLE-3 (why the feature constraint is a scaling lock) → MTP &amp; confidence heads (three self-draft routes chained) → DFlash 2 upgrade and the meta-question of why frameworks don't just combine them. Each post has a Chinese counterpart.</p>
+      <p class="series-tag">Series · 9 episodes, in order: fundamentals → the autoregressive drafter's ceiling → DFlash / DSpark deep dives → a head-to-head → EAGLE-3 (why the feature constraint is a scaling lock) → MTP &amp; confidence heads (three self-draft routes chained) → DFlash 2 upgrade and the meta-question of why frameworks don't just combine them → DSpark's throughput arithmetic and the GLM-5.2 engineering port (deriving E[τ]=1+Σa_i with worked examples, the marginal-payoff table for verify length 0→8, and the Kunlunxin P800 practices: 34-page ring Draft KV, SIDECAR HiCache, PD and CP movement). Each post has a Chinese counterpart.</p>
       <ul class="post-list">
         {spec.map((p) => (
           <li>

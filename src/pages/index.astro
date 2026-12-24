@@ -12,6 +12,7 @@ const spec = [
   { href: base + 'blog/ep6-eagle3', title: 'EAGLE-3 深度解析：扔掉 feature 约束，让草稿模型第一次"吃数据"变快', date: '2026-08-04' },
   { href: base + 'blog/ep7-mtp-dspark', title: 'MTP Head 与置信度头：把推测解码三条自草稿路线串成一条链', date: '2026-08-19' },
   { href: base + 'blog/ep8-dflash2-and-combining', title: 'DFlash 2 与"组合之问"：块扩散升级，但为何框架不直接叠 DSpark 调度', date: '2026-09-09' },
+  { href: base + 'blog/ep9-dspark-throughput-kunlun', title: 'DSpark 的吞吐账与 GLM-5.2 工程适配：E[τ]、置信度收益表与昆仑芯 P800 三条实践', date: '2026-12-24' },
 ];
 const mm = [
   { href: base + 'blog/mm1-foundations', title: '（一）基础与对齐范式：从"会写"到"会看会动"', date: '2026-07-31' },
@@ -297,7 +298,7 @@ const totalBi = totalAll - aihot.length;
       </ul>
 
       <h2 id="s-spec">推测解码手记</h2>
-      <p class="series-tag">系列 · 共 8 篇，循序渐进：从基础原理 → 自回归草稿的天花板 → DFlash / DSpark 深度解析 → 二者同台对比 → EAGLE-3（feature 约束的 scaling 枷锁）→ MTP 与置信度头（三条自草稿路线串链）→ DFlash 2 升级与"为何框架不直接组合"的元问题。每篇附英文对照。</p>
+      <p class="series-tag">系列 · 共 9 篇，循序渐进：从基础原理 → 自回归草稿的天花板 → DFlash / DSpark 深度解析 → 二者同台对比 → EAGLE-3（feature 约束的 scaling 枷锁）→ MTP 与置信度头（三条自草稿路线串链）→ DFlash 2 升级与"为何框架不直接组合"的元问题 → DSpark 的吞吐账与 GLM-5.2 工程适配（E[τ]=1+Σa_i 的推导与算例、验证长度 0→8 的边际收益表、昆仑芯 P800 的 34 页环形 Draft KV / SIDECAR HiCache / PD 与 CP 搬运）。每篇附英文对照。</p>
       <ul class="post-list">
         {spec.map((p) => (
           <li><a href={p.href}>{p.title}</a><div class="date">{p.date}</div></li>
