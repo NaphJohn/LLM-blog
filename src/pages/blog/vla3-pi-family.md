@@ -66,4 +66,4 @@ Physical Intelligence 的 **π0** 定了基线：
 
 ## 8. 承上启下
 
-π 系列是海外标杆。下一篇看国内：蚂蚁灵波 LingBot-VLA 2.0 的"一脑多机"、小米的开源实时 VLA、腾讯 HyVLA 的 FlowPRO——以及一处常见混淆的澄清。
+π 系列是海外标杆。下一篇看国内：蚂蚁灵波 LingBot-VLA 2.0 的"一脑多机"、小米的开源实时 VLA、腾讯 HyVLA 的 FlowPRO。

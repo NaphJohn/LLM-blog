@@ -1,6 +1,6 @@
 ---
 title: VLA 解码手记（四）：国内重点玩家——蚂蚁灵波、小米、腾讯
-description: 国内 VLA 落地全景：蚂蚁灵波 LingBot-VLA 2.0「一脑多机」跨本体复用；小米 Xiaomi-Robotics-0 开源实时 VLA；腾讯 HyVLA 的 FlowPRO。顺带澄清一个常见混淆——"Hy3"是腾讯而非小米。
+description: 国内 VLA 落地全景：蚂蚁灵波 LingBot-VLA 2.0「一脑多机」跨本体复用；小米 Xiaomi-Robotics-0 开源实时 VLA；腾讯 HyVLA 的 FlowPRO。
 pubDate: 2026-08-04
 series: VLA 解码手记
 lang: zh
@@ -8,10 +8,6 @@ altLang: en
 altHref: /en/blog/vla4-china-players
 layout: ../../layouts/BlogPost.astro
 ---
-
-## 0. 先澄清一个混淆
-
-你提到的"**小米还有 Hy3**"这里要纠一下：**Hy3 / HyVLA 是腾讯混元系的具身团队**，不是小米。小米的 VLA 模型叫 **Xiaomi-Robotics-0**。下面把三家分开讲，免得张冠李戴。
 
 ## 1. 蚂蚁灵波：LingBot-VLA 2.0「一脑多机」
 

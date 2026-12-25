@@ -70,4 +70,4 @@ But the real bottleneck: language models ate trillions of tokens, video models a
 
 This piece gave VLA its skeleton. Next: the "engine" of action generation — Diffusion Policy, Flow Matching, Action Chunking, and how Xiaomi crushed latency to 80ms. Then the full π-family evolution, and domestic players (Ant Lingbo, Xiaomi, Tencent).
 
-> Investment angle (echoing your portfolio framing): embodied AI is shifting from "showing off" to "competing on brains". The real moat is **model system + real-scene data loop**. Back companies with an engineering loop, not single-parameter hype.
+> Investment angle: embodied AI is shifting from "showing off" to "competing on brains". The real moat is **model system + real-scene data loop**. Back companies with an engineering loop, not single-parameter hype.

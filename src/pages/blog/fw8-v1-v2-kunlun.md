@@ -90,9 +90,9 @@ def _build_model_runner(self, vllm_config):
 
 vLLM-Kunlun 在 0.25.1 上为 dspark（草稿—验证投机解码）做了 6 项 XPU 针对性优化。它们的共同点是：**全部落在 `vllm/v1/worker/gpu/model_runner_v2.py`（及其直接引用的 V2 子模块）里**，而不是 Engine 层或 V1 runner。这个结论很重要——它解释了为什么这些优化对 V1 runner 完全不可见，也解释了为什么「开了 dspark 才享受得到」。
 
-6 项优化的开关（env 变量）与落点（按你原始材料要核对具体名称，这里给出类别与已确认的锚点）：
+6 项优化的开关（env 变量）与落点（具体名称以仓库源码为准，这里给出类别与已确认的锚点）：
 
-| 优化开关（env） | 落点子包 | 作用类别（需与原始材料对齐具体语义） |
+| 优化开关（env） | 落点子包 | 作用类别 |
 |---|---|---|
 | `KUNLUN_HOSTVEC` ✅ 已确认 | `vllm/v1/worker/gpu/model_runner_v2.py` | **host 侧向量化**：把逐 token 的元数据（mask/position/block-table）准备从 device 搬到 host 并批量处理，压低控制面开销（见第 5 节） |
 | `KUNLUN_DRAFT_CACHE`（示意名） | 同上 | 草稿 KV 复用：避免每步重算草稿 token 的 KV |
@@ -101,7 +101,7 @@ vLLM-Kunlun 在 0.25.1 上为 dspark（草稿—验证投机解码）做了 6 �
 | `KUNLUN_LAZY_KV`（示意名） | 同上 | 惰性 KV 提交：accept 之后才真正落盘 KV |
 | `KUNLUN_SPEC_VEC`（示意名） | 同上 | 投机路径向量化：草稿生成/验证的内核向量化 |
 
-> 注：`KUNLUN_HOSTVEC` 是你原始材料里点名的环境变量，语义已确认（host 控制面向量化）。其余 5 项的具体 env 名称与精确语义请以你的原始贴文/ diff 为准——上面为**类别示意名**，架构位置（全部在 V2 runner 子包）是确定的。
+> 注：`KUNLUN_HOSTVEC` 的语义已确认（host 控制面向量化）。其余 5 项的具体 env 名称与精确语义以仓库源码为准——上面为**类别示意名**，架构位置（全部在 V2 runner 子包）是确定的。
 
 <div class="warnbox">
 为什么强调「全部在 V2 runner」？因为这直接决定了收益边界：V1 runner 完全拿不到这 6 项优化；只有 `method:dspark`（或显式 `use_v2_model_runner`）才会实例化 V2 runner，从而把这些优化编译进前向。换句话说，昆仑叉的吞吐红利是「绑定在 V2 执行器 + dspark」这一个组合上的。
@@ -146,7 +146,7 @@ vLLM-Kunlun 在 0.25.1 上为 dspark（草稿—验证投机解码）做了 6 �
 
 ## 7. 顶层框架图
 
-把上面的分派与落点画成一张端到端框架图（对应你原始材料里的 mermaid `flowchart TB`）：
+把上面的分派与落点画成一张端到端框架图：
 
 <div class="fig">
 <svg viewBox="0 0 680 360" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, PingFang SC, sans-serif">
@@ -206,7 +206,7 @@ vLLM-Kunlun 在 0.25.1 上为 dspark（草稿—验证投机解码）做了 6 �
 把上面的机制落到收益上，结论分两层：
 
 1. **架构层（确定）**：只要走 `method:dspark`（→ V2 runner），就能吃到全部 6 项昆仑优化，其中 `KUNLUN_HOSTVEC` 等 host 控制面优化直接砍掉了 decode 每步的 CPU 备料税，这是 V2 相对 V1 runner 在昆仑 XPU 上吞吐更高的**根本原因**。
-2. **数据层（以你的原始材料为准）**：V2 + dspark 的**草稿接受率（acceptance rate）**与**端到端吞吐**的具体数字（你的贴文里应有实测对比），应填入此处——它们取决于模型、batch、序列长度。可验证的定性关系是：接受率越高，同等算力下 step 产出的 token 越多 → 吞吐越接近线性放大；而 V2 通过把控制面开销压到最低，让高接受率真正转化为吞吐增益，而不是被 CPU 备料吃掉。
+2. **数据层（取决于实测条件）**：V2 + dspark 的**草稿接受率（acceptance rate）**与**端到端吞吐**取决于模型、batch、序列长度，具体数字需以实测为准。可验证的定性关系是：接受率越高，同等算力下 step 产出的 token 越多 → 吞吐越接近线性放大；而 V2 通过把控制面开销压到最低，让高接受率真正转化为吞吐增益，而不是被 CPU 备料吃掉。
 
 <div class="keybox">
 <strong>给工程选型的一句话：</strong>在 vLLM-Kunlun 0.25.1 上，如果你要用 dspark 投机解码，就**直接接受 V2 runner**——它不只是「另一个实现」，而是 6 项 XPU 优化与 DSpark scaffolding 的唯一承载者。V1 runner 在这个组合里既拿不到优化，也跑不稳 dspark。
@@ -215,6 +215,6 @@ vLLM-Kunlun 在 0.25.1 上为 dspark（草稿—验证投机解码）做了 6 �
 ## 延伸阅读
 
 - vLLM 源码：`vllm/v1/worker/gpu/model_runner.py` 与 `model_runner_v2.py`（注意 `use_v2_model_runner` 的分派）
-- vLLM-Kunlun 仓库的 dspark / `KUNLUN_*` 环境变量开关（以你 fork 的 README 与 diff 为准）
+- vLLM-Kunlun 仓库的 dspark / `KUNLUN_*` 环境变量开关（以仓库 README 与 diff 为准）
 - vLLM 官方文档：[Speculative Decoding](https://docs.vllm.ai/en/latest/serving/spec_decode.html)
 - 本系列前文：（七）[图模式：CUDA Graph 原理与 vLLM / SGLang 的实现](/blog/fw7-cuda-graph)

@@ -90,9 +90,9 @@ def _build_model_runner(self, vllm_config):
 
 vLLM-Kunlun added 6 XPU-targeted optimizations for dspark (draft–verify speculative decoding) in 0.25.1. Their common trait: **all of them land in `vllm/v1/worker/gpu/model_runner_v2.py` (and its directly referenced V2 submodules)**, not in the Engine layer or the V1 runner. This matters — it explains why these optimizations are invisible to the V1 runner, and why "you only get them when dspark is on".
 
-The 6 switches (env vars) and landing points (verify exact names against your original material; category and the confirmed anchor are given here):
+The 6 switches (env vars) and landing points (exact names should be verified against the repository source; category and the confirmed anchor are given here):
 
-| Opt. switch (env) | Landing subpackage | Category (align exact semantics with source) |
+| Opt. switch (env) | Landing subpackage | Category |
 |---|---|---|
 | `KUNLUN_HOSTVEC` ✅ confirmed | `vllm/v1/worker/gpu/model_runner_v2.py` | **host-side vectorization**: move per-token metadata (mask/position/block-table) prep from device to host and batch it, cutting control-plane overhead (see §5) |
 | `KUNLUN_DRAFT_CACHE` (illustrative) | same | draft KV reuse: avoid recomputing KV for draft tokens every step |
@@ -101,7 +101,7 @@ The 6 switches (env vars) and landing points (verify exact names against your or
 | `KUNLUN_LAZY_KV` (illustrative) | same | lazy KV commit: only persist KV after accept |
 | `KUNLUN_SPEC_VEC` (illustrative) | same | speculative-path vectorization: vectorize draft gen/verify kernels |
 
-> Note: `KUNLUN_HOSTVEC` is the env var named in your original material, semantics confirmed (host control-plane vectorization). The exact env names and precise semantics of the other 5 should follow your original paste / diff — the names above are **illustrative category names**; the architectural location (all in the V2 runner subpackage) is certain.
+> Note: `KUNLUN_HOSTVEC` has confirmed semantics (host control-plane vectorization). The exact env names and precise semantics of the other 5 should be verified against the repository source — the names above are **illustrative category names**; the architectural location (all in the V2 runner subpackage) is certain.
 
 <div class="warnbox">
 Why stress "all in the V2 runner"? Because it defines the benefit boundary: the V1 runner gets none of these 6 optimizations; only `method:dspark` (or explicit `use_v2_model_runner`) instantiates the V2 runner and thereby compiles these optimizations into the forward pass. In other words, Kunlun's throughput dividend is bound to the single "V2 executor + dspark" combination.
@@ -146,7 +146,7 @@ In per-token decoding, every step requires preparing a pile of metadata on the C
 
 ## 7. Top-level framework diagram
 
-An end-to-end framework diagram of the dispatch and landing points (corresponds to the mermaid `flowchart TB` in your original material):
+An end-to-end framework diagram of the dispatch and landing points:
 
 <div class="fig">
 <svg viewBox="0 0 680 360" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, PingFang SC, sans-serif">
@@ -206,7 +206,7 @@ So the core difference in the "DeepSpec code comparison" is: **mainline puts spe
 The payoff splits into two layers:
 
 1. **Architectural layer (certain)**: as long as you use `method:dspark` (→ V2 runner), you get all 6 Kunlun optimizations, of which `KUNLUN_HOSTVEC` and friends directly cut the per-step CPU prep tax in decode — this is the **root cause** of V2's higher throughput over the V1 runner on Kunlun XPU.
-2. **Data layer (verify against your original material)**: the specific **acceptance rate** and **end-to-end throughput** of V2 + dspark (your paste should contain measured comparisons) depend on model, batch, and sequence length. The verifiable qualitative relation: the higher the acceptance rate, the more tokens produced per step at equal compute → throughput approaches linear amplification; and V2, by minimizing control-plane overhead, lets a high acceptance rate actually convert into throughput gains instead of being eaten by CPU prep.
+2. **Data layer (measurement-dependent)**: the specific **acceptance rate** and **end-to-end throughput** of V2 + dspark depend on model, batch, and sequence length, and should be verified by measurement. The verifiable qualitative relation: the higher the acceptance rate, the more tokens produced per step at equal compute → throughput approaches linear amplification; and V2, by minimizing control-plane overhead, lets a high acceptance rate actually convert into throughput gains instead of being eaten by CPU prep.
 
 <div class="keybox">
 <strong>One line for engineering choice:</strong> On vLLM-Kunlun 0.25.1, if you use dspark speculative decoding, just **accept the V2 runner** — it is not "another implementation" but the sole carrier of all 6 XPU optimizations and the DSpark scaffolding. In this combination the V1 runner gets neither the optimizations nor stable dspark execution.
@@ -215,6 +215,6 @@ The payoff splits into two layers:
 ## Further reading
 
 - vLLM source: `vllm/v1/worker/gpu/model_runner.py` and `model_runner_v2.py` (note the `use_v2_model_runner` dispatch)
-- vLLM-Kunlun repo's dspark / `KUNLUN_*` env switches (follow your fork's README and diff)
+- vLLM-Kunlun repo's dspark / `KUNLUN_*` env switches (see the repo README and diff)
 - vLLM docs: [Speculative Decoding](https://docs.vllm.ai/en/latest/serving/spec_decode.html)
 - Previous in this series: (7) [Graph mode: CUDA Graph in vLLM / SGLang](/en/blog/fw7-cuda-graph)

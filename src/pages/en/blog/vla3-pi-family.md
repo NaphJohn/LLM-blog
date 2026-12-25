@@ -66,4 +66,4 @@ Uses **reinforcement learning** to specialize the trained VLA (RECAP-style), pus
 
 ## 8. Bridge
 
-The π family is the overseas benchmark. Next: domestic players — Ant Lingbo's LingBot-VLA 2.0 "one brain, many machines", Xiaomi's open real-time VLA, Tencent HyVLA's FlowPRO — plus a clarification of a common mix-up.
+The π family is the overseas benchmark. Next: domestic players — Ant Lingbo's LingBot-VLA 2.0 "one brain, many machines", Xiaomi's open real-time VLA, Tencent HyVLA's FlowPRO.

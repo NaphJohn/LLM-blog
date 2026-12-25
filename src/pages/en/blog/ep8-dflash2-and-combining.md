@@ -71,7 +71,7 @@ To reuse DSpark's scheduler verbatim on a DFlash drafter you first need a **conf
 | DFlash 2 drafter + DSpark scheduler (zero-change) | ❌ impossible | confidence signal source mismatch |
 | DFlash 2 + DSpark dual drafters in parallel | ❌ impossible | drafters are mutually exclusive |
 
-So your line "not a replacement, an overlay" is right — with one precise footnote: **the overlay is at the scheduler layer, not the drafter layer**; and moving DSpark's scheduler onto DFlash "as-is" is blocked by a missing confidence proxy plus a missing benchmark. For OpenInfer the pragmatic landing spot is the first row: DFlash 2 drafter + the frameworks' existing adaptive verify budget, letting "how much to verify" ride on the already-shipped confidence scheduler rather than rewiring DSpark's Markov head.
+"Not a replacement, an overlay" needs one precise footnote: **the overlay is at the scheduler layer, not the drafter layer**; and moving DSpark's scheduler onto DFlash "as-is" is blocked by a missing confidence proxy plus a missing benchmark. For OpenInfer the pragmatic landing spot is the first row: DFlash 2 drafter + the frameworks' existing adaptive verify budget, letting "how much to verify" ride on the already-shipped confidence scheduler rather than rewiring DSpark's Markov head.
 
 ## 4. Thread back to earlier posts
 

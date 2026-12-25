@@ -376,7 +376,7 @@ Break it apart:
 - the result: M4 on the 950DT delivers **3x** the throughput;
 - the premise: the 950DT has only **50% of the HBM and 13% of the compute** of the GB300.
 
-<strong>Do not extrapolate this into "Ascend beats NVIDIA."</strong> What it actually says is: **once the architecture itself suppresses HBM dependence, a domestic chip with small HBM and small compute can still deliver meaningful throughput on long-context serving.** In other words, M4 uses "model-side savings" to compensate "chip-side shortages." For the domestic compute ecosystem — especially the Kunlunxin P800/P900 you are tracking — this is a reusable methodological signal, not a "Ascend won" leaderboard entry.
+<strong>Do not extrapolate this into "Ascend beats NVIDIA."</strong> What it actually says is: **once the architecture itself suppresses HBM dependence, a domestic chip with small HBM and small compute can still deliver meaningful throughput on long-context serving.** In other words, M4 uses "model-side savings" to compensate "chip-side shortages." For the domestic compute ecosystem — especially Kunlunxin P800/P900 — this is a reusable methodological signal, not a "Ascend won" leaderboard entry.
 
 ## 7. What It Means for Kunlunxin P800 / P900
 

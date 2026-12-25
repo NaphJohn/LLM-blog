@@ -1,6 +1,6 @@
 ---
 title: 'VLA Decoding Notes (4): Domestic Players — Ant Lingbo, Xiaomi, Tencent'
-description: 'A panorama of domestic VLA deployment: Ant Lingbo LingBot-VLA 2.0 "one brain, many machines" cross-embodiment; Xiaomi Xiaomi-Robotics-0 open real-time VLA; Tencent HyVLA FlowPRO. Plus a clarification — "Hy3" is Tencent, not Xiaomi.'
+description: 'A panorama of domestic VLA deployment: Ant Lingbo LingBot-VLA 2.0 "one brain, many machines" cross-embodiment; Xiaomi Xiaomi-Robotics-0 open real-time VLA; Tencent HyVLA FlowPRO.'
 pubDate: 2026-08-04
 series: VLA Decoding Notes
 lang: en
@@ -8,10 +8,6 @@ altLang: zh
 altHref: /blog/vla4-china-players
 layout: ../../../layouts/BlogPost.astro
 ---
-
-## 0. Clarify a Mix-Up First
-
-The "**Xiaomi also has Hy3**" you mentioned needs correcting: **Hy3 / HyVLA belongs to Tencent's Hunyuan embodied team, not Xiaomi.** Xiaomi's VLA model is **Xiaomi-Robotics-0**. We cover all three separately below.
 
 ## 1. Ant Lingbo: LingBot-VLA 2.0 "One Brain, Many Machines"
 

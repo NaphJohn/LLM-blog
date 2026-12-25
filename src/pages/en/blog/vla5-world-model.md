@@ -42,16 +42,16 @@ Language models ate trillions of tokens, video models ate billions of clips, whi
 - **Safety & cost**: real-machine fault tolerance, deployment cost;
 - **Engineering loop**: collect → train → Sim2Real → deploy, all four must run.
 
-## 6. Industry / Investment View (echoing your framework)
+## 6. Industry / Investment View
 
 Embodied AI is entering the "**compete on brains**" stage; the key variable shifts from "whose model scores higher" to "who runs the engineering loop first":
 
 - Back companies with a **complete model system + scenario loop** (Ant Lingbo / Xiaomi / Tencent / AgiBot), not single parameters;
 - Hardware → redefined by the brain; embodiment vendors (Unitree) may become downstream of "brain suppliers";
-- Public market: **robotics / AI-chain ETFs** (e.g. the ChiNext-chip ETF, robotics ETF in your watchlist) are indirect exposure — steadier than betting on one unlisted name, and fits your "steady + position management" preference.
+- Public market: **robotics / AI-chain ETFs** (e.g. ChiNext-chip ETFs, robotics ETFs) are indirect exposure — steadier than betting on one unlisted name, and consistent with a steady, position-managed approach.
 
 ## 7. Series Wrap
 
 Five pieces in a line: what VLA is (1) → how actions are generated (2) → π family evolution (3) → domestic players (4) → world models and deployment (5). It is one thread with the LLaVA piece in "Multimodal Decoding Notes (2)" — VLM's "understanding" is naturally extended into VLA's "doing".
 
-> Next could bridge VLA with the inference-acceleration notes — how onboard robot inference uses speculative decoding / low-bit quantization to cut cost, exactly the technical substrate behind your "inference cost-down → lower embodied-deployment barrier" investment logic.
+> Next could bridge VLA with the inference-acceleration notes — how onboard robot inference uses speculative decoding / low-bit quantization to cut cost, exactly the technical substrate behind the "inference cost-down → lower embodied-deployment barrier" investment logic.
